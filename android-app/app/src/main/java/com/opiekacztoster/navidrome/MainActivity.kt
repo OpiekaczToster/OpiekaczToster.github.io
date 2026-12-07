@@ -22,11 +22,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -34,7 +41,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -72,6 +78,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.C
 import androidx.media3.common.Player
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -232,6 +239,7 @@ private fun LibraryScreen(
 ) {
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
     var adaptiveTransitions by remember {
         mutableStateOf(PlaybackPreferences.adaptiveTransitionsEnabled(context))
     }
@@ -240,18 +248,43 @@ private fun LibraryScreen(
     }
     var currentItem by remember(controller) { mutableStateOf(controller?.currentMediaItem) }
     var isPlaying by remember(controller) { mutableStateOf(controller?.isPlaying == true) }
+    var queueItems by remember(controller) {
+        mutableStateOf(
+            controller?.let { player ->
+                List(player.mediaItemCount) { player.getMediaItemAt(it) }
+            }.orEmpty(),
+        )
+    }
+    var currentItemIndex by remember(controller) {
+        mutableStateOf(controller?.currentMediaItemIndex ?: C.INDEX_UNSET)
+    }
     DisposableEffect(controller) {
         if (controller == null) return@DisposableEffect onDispose { }
+        fun refreshPlaybackState() {
+            currentItem = controller.currentMediaItem
+            isPlaying = controller.isPlaying
+            queueItems = List(controller.mediaItemCount) { controller.getMediaItemAt(it) }
+            currentItemIndex = controller.currentMediaItemIndex
+        }
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-                currentItem = mediaItem
+                refreshPlaybackState()
             }
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
+
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                refreshPlaybackState()
+            }
+
+            override fun onEvents(player: Player, events: Player.Events) {
+                refreshPlaybackState()
+            }
         }
         controller.addListener(listener)
+        refreshPlaybackState()
         onDispose { controller.removeListener(listener) }
     }
 
@@ -265,18 +298,25 @@ private fun LibraryScreen(
                         isPlaying = isPlaying,
                         controller = controller,
                         coverArt = it.mediaMetadata.artworkUri,
+                        onShowQueue = { showQueue = true },
                     )
                 }
                 NavigationBar(containerColor = Color(0xFF101010)) {
                     NavigationBarItem(
                         selected = !showSettings,
-                        onClick = { showSettings = false },
+                        onClick = {
+                            showSettings = false
+                            showQueue = false
+                        },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text("Biblioteka") },
                     )
                     NavigationBarItem(
                         selected = showSettings,
-                        onClick = { showSettings = true },
+                        onClick = {
+                            showSettings = true
+                            showQueue = false
+                        },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Ustawienia") },
                     )
@@ -300,6 +340,14 @@ private fun LibraryScreen(
                 },
                 onDisconnect = onDisconnect,
             )
+        } else if (showQueue) {
+            QueueContent(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                items = queueItems,
+                currentItemIndex = currentItemIndex,
+                controller = controller,
+                onBack = { showQueue = false },
+            )
         } else {
             LibraryContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
@@ -309,6 +357,22 @@ private fun LibraryScreen(
                 onBack = onBack,
                 onSearch = onSearch,
                 coverArtUri = coverArtUri,
+                onAddSongNext = { songs ->
+                    addSongsToQueue(
+                        controller,
+                        state.credentials?.let(::NavidromeApi),
+                        songs,
+                        playNext = true,
+                    )
+                },
+                onAddSongToQueue = { songs ->
+                    addSongsToQueue(
+                        controller,
+                        state.credentials?.let(::NavidromeApi),
+                        songs,
+                        playNext = false,
+                    )
+                },
             )
         }
     }
@@ -323,6 +387,8 @@ private fun LibraryContent(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    onAddSongNext: (List<Song>) -> Unit,
+    onAddSongToQueue: (List<Song>) -> Unit,
 ) {
     val isSearching = state.query.isNotBlank()
     Column(modifier = modifier) {
@@ -381,6 +447,29 @@ private fun LibraryContent(
                 Spacer(Modifier.width(8.dp))
                 Text("Odtwórz album")
             }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    onClick = { onAddSongNext(state.songs) },
+                    enabled = state.songs.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.SkipNext, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Zagraj następny")
+                }
+                TextButton(
+                    onClick = { onAddSongToQueue(state.songs) },
+                    enabled = state.songs.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Dodaj do kolejki")
+                }
+            }
         } else {
             Text(
                 if (isSearching) "Wyniki wyszukiwania" else "Ostatnio dodane",
@@ -399,14 +488,20 @@ private fun LibraryContent(
         if (songs.isNotEmpty()) {
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(songs, key = { it.id }) { song ->
-                    SongRow(song, coverArtUri(song.coverArtId)) {
-                        playSongs(
-                            controller,
-                            state.credentials?.let(::NavidromeApi),
-                            songs,
-                            song,
-                        )
-                    }
+                    SongRow(
+                        song = song,
+                        coverArt = coverArtUri(song.coverArtId),
+                        onClick = {
+                            playSongs(
+                                controller,
+                                state.credentials?.let(::NavidromeApi),
+                                songs,
+                                song,
+                            )
+                        },
+                        onPlayNext = { onAddSongNext(listOf(song)) },
+                        onAddToQueue = { onAddSongToQueue(listOf(song)) },
+                    )
                 }
             }
         } else if (state.selectedAlbum == null && !isSearching) {
@@ -541,7 +636,13 @@ private fun AlbumHeader(album: Album, coverArt: android.net.Uri?) {
 }
 
 @Composable
-private fun SongRow(song: Song, coverArt: android.net.Uri?, onClick: () -> Unit) {
+private fun SongRow(
+    song: Song,
+    coverArt: android.net.Uri?,
+    onClick: () -> Unit,
+    onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
+) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -557,6 +658,121 @@ private fun SongRow(song: Song, coverArt: android.net.Uri?, onClick: () -> Unit)
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        IconButton(onClick = onPlayNext) {
+            Icon(Icons.Default.SkipNext, contentDescription = "Zagraj następny: ${song.title}")
+        }
+        IconButton(onClick = onAddToQueue) {
+            Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Dodaj do kolejki: ${song.title}")
+        }
+    }
+}
+
+@Composable
+private fun QueueContent(
+    modifier: Modifier,
+    items: List<MediaItem>,
+    currentItemIndex: Int,
+    controller: MediaController?,
+    onBack: () -> Unit,
+) {
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wróć do biblioteki")
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text("Kolejka odtwarzania", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                Text(
+                    "${items.size} utworów",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(12.dp))
+        }
+        if (items.isEmpty()) {
+            Text(
+                "Kolejka jest pusta.",
+                modifier = Modifier.padding(20.dp),
+                color = MaterialTheme.colorScheme.secondary,
+            )
+        } else {
+            LazyColumn(modifier = Modifier.weight(1f)) {
+                itemsIndexed(items, key = { index, item -> "${item.mediaId}-$index" }) { index, item ->
+                    val isCurrent = index == currentItemIndex
+                    Row(
+                        modifier = Modifier.fillMaxWidth()
+                            .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable {
+                                controller?.seekTo(index, C.TIME_UNSET)
+                                controller?.play()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (isCurrent) {
+                            Icon(
+                                Icons.Default.PlayArrow,
+                                contentDescription = "Aktualnie odtwarzany utwór",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        } else {
+                            Spacer(Modifier.size(24.dp))
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Artwork(item.mediaMetadata.artworkUri, item.mediaMetadata.title?.toString().orEmpty(), Modifier.size(48.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                item.mediaMetadata.title?.toString().orEmpty(),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                listOf(
+                                    item.mediaMetadata.artist?.toString().orEmpty(),
+                                    item.mediaMetadata.albumTitle?.toString().orEmpty(),
+                                ).filter(String::isNotBlank).joinToString(" · "),
+                                color = MaterialTheme.colorScheme.secondary,
+                                style = MaterialTheme.typography.bodySmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            if (isCurrent) {
+                                Text(
+                                    "TERAZ ODTWARZANE",
+                                    color = MaterialTheme.colorScheme.primary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        IconButton(
+                            onClick = { controller?.moveMediaItem(index, index - 1) },
+                            enabled = index > 0,
+                        ) {
+                            Icon(Icons.Default.ArrowUpward, contentDescription = "Przesuń w górę")
+                        }
+                        IconButton(
+                            onClick = { controller?.moveMediaItem(index, index + 1) },
+                            enabled = index < items.lastIndex,
+                        ) {
+                            Icon(Icons.Default.ArrowDownward, contentDescription = "Przesuń w dół")
+                        }
+                        IconButton(onClick = { controller?.removeMediaItem(index) }) {
+                            Icon(Icons.Default.Delete, contentDescription = "Usuń z kolejki")
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -577,6 +793,7 @@ private fun MiniPlayer(
     isPlaying: Boolean,
     controller: MediaController?,
     coverArt: android.net.Uri?,
+    onShowQueue: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
@@ -604,6 +821,9 @@ private fun MiniPlayer(
         IconButton(onClick = { controller?.seekToNextMediaItem() }) {
             Icon(Icons.Default.SkipNext, contentDescription = "Następny utwór")
         }
+        IconButton(onClick = onShowQueue) {
+            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Otwórz kolejkę odtwarzania")
+        }
     }
 }
 
@@ -615,7 +835,34 @@ private fun playSongs(
 ) {
     if (controller == null || api == null) return
     val startIndex = songs.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
-    val items = songs.map { song ->
+    val items = createMediaItems(songs, api)
+    controller.setMediaItems(items, startIndex, 0L)
+    controller.prepare()
+    controller.play()
+}
+
+private fun addSongsToQueue(
+    controller: MediaController?,
+    api: NavidromeApi?,
+    songs: List<Song>,
+    playNext: Boolean,
+) {
+    if (controller == null || api == null || songs.isEmpty()) return
+    val items = createMediaItems(songs, api)
+    val currentIndex = controller.currentMediaItemIndex
+    if (playNext && currentIndex != C.INDEX_UNSET) {
+        controller.addMediaItems(currentIndex + 1, items)
+    } else {
+        controller.addMediaItems(items)
+    }
+    if (currentIndex == C.INDEX_UNSET) {
+        controller.prepare()
+        controller.play()
+    }
+}
+
+private fun createMediaItems(songs: List<Song>, api: NavidromeApi): List<MediaItem> =
+    songs.map { song ->
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
             .setArtist(song.artist)
@@ -629,9 +876,5 @@ private fun playSongs(
             .setMediaMetadata(metadata)
             .build()
     }
-    controller.setMediaItems(items, startIndex, 0L)
-    controller.prepare()
-    controller.play()
-}
 
 private const val EXTRA_BPM = "com.opiekacztoster.navidrome.BPM"

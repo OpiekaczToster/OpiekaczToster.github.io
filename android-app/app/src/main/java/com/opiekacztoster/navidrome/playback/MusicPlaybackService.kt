@@ -182,6 +182,7 @@ class MusicPlaybackService : MediaSessionService() {
         if (!transitioning) return
         handler.removeCallbacks(transitionTick)
         transitioning = false
+        scheduledForIndex = C.INDEX_UNSET
         activePlayer.volume = 1f
         incomingPlayer.pause()
         incomingPlayer.volume = 1f
@@ -190,7 +191,11 @@ class MusicPlaybackService : MediaSessionService() {
 
     private fun createPlayerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onEvents(playerWithEvents: Player, events: Player.Events) {
-            if (player === activePlayer && transitioning && !playerWithEvents.isPlaying) {
+            if (
+                player === activePlayer &&
+                transitioning &&
+                (events.contains(Player.EVENT_TIMELINE_CHANGED) || !playerWithEvents.isPlaying)
+            ) {
                 cancelTransition()
             }
         }
