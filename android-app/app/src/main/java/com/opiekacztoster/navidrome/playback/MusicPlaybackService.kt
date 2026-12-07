@@ -169,12 +169,13 @@ class MusicPlaybackService : MediaSessionService() {
     private fun finishTransition() {
         val outgoing = activePlayer
         val incoming = incomingPlayer
+        // Pausing the outgoing player can invoke listeners before the handoff completes.
+        transitioning = false
         outgoing.pause()
         outgoing.volume = 1f
         incoming.volume = 1f
         activePlayerIndex = 1 - activePlayerIndex
         mediaSession.setPlayer(activePlayer)
-        transitioning = false
         scheduledForIndex = C.INDEX_UNSET
     }
 
