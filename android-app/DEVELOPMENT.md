@@ -30,6 +30,41 @@ This file records the current implementation so future work can continue without
 - The UI is an initial Spotify-inspired dark layout; detailed personal styling and other playback preferences are not implemented yet.
 - No offline library cache, playlist editing, artist browsing, or release APK/signing workflow yet.
 
-## Suggested continuation
+## Proposed feature roadmap
 
-In a new conversation, open this same repository/worktree and ask the agent to read `android-app/DEVELOPMENT.md` first. Then choose one feature to tackle and describe the desired behavior or provide a screenshot/reference for the UX.
+Implement these as separate increments in the order below. Accessibility is a requirement for every UI change, not a final standalone phase.
+
+1. **Home screen and navigation**
+   - Add bottom navigation for Library, Search, and Settings.
+   - Make the Library landing screen show recently added albums and shortcuts to library sections.
+   - Give album details their own screen and preserve the previous screen's context when navigating back.
+   - Keep the mini-player above the navigation bar and open a full player when it is tapped.
+   - Adapt the album grid to available screen width.
+2. **Full player and persistent queue**
+   - Add a full player with artwork, track metadata, progress, and playback controls.
+   - Show the queue and allow playing a track next, removing tracks, and reordering them.
+   - Restore the queue, current track, and playback position after the app is restarted.
+   - Add shuffle and repeat controls; split these into a follow-up increment if needed.
+3. **Library browsing**
+   - Add dedicated album and artist views, including artist details with albums and tracks.
+   - Add sorting and support for larger libraries.
+   - Add genre browsing if the server provides the necessary metadata.
+4. **Search across the library**
+   - Search songs, albums, and artists, grouping results by type.
+   - Let users open the relevant details or start playback from results.
+   - Provide clear loading, empty-result, and error states.
+5. **Favorites**
+   - Let users mark tracks as favorites and browse a dedicated favorites view.
+   - Synchronize favorites with Navidrome where supported.
+6. **Playlists**
+   - Browse playlists and support creating, renaming, and deleting them.
+   - Add and remove tracks and change their order.
+   - Verify API and account support for editing before implementation.
+7. **Offline listening**
+   - Download selected tracks or albums, show progress, allow cancellation and removal, and manage storage.
+   - Define how downloaded content responds to changes in the server library.
+8. **Playback extras**
+   - Add a sleep timer.
+   - Consider lyrics after choosing a source, then evaluate further transition settings.
+
+For each UI increment, verify TalkBack labels and focus order, touch target size, contrast, text scaling, and understandable loading, empty, and error states.
