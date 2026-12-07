@@ -28,13 +28,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.PlaylistPlay
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -79,6 +83,7 @@ import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import com.opiekacztoster.navidrome.data.Album
 import com.opiekacztoster.navidrome.data.NavidromeApi
+import com.opiekacztoster.navidrome.data.Playlist
 import com.opiekacztoster.navidrome.data.Song
 import com.opiekacztoster.navidrome.playback.PlaybackPreferences
 import com.opiekacztoster.navidrome.playback.MusicPlaybackService
@@ -108,9 +113,17 @@ class MainActivity : ComponentActivity() {
                 onConnect = model::connect,
                 onDisconnect = model::disconnect,
                 onOpenAlbum = model::openAlbum,
-                onBack = model::loadAlbums,
+                onBack = model::backToCollection,
+                onLoadAlbums = model::loadAlbums,
+                onLoadPlaylists = model::loadPlaylists,
+                onOpenPlaylist = model::openPlaylist,
+                onShowOffline = model::showOffline,
                 onSearch = model::setQuery,
+                onDownloadSongs = model::downloadSongs,
+                onDownloadSong = model::downloadSong,
+                onRemoveDownloadedSong = model::removeDownloadedSong,
                 coverArtUri = model::coverArtUri,
+                offlineSongUri = model::offlineSongUri,
             )
         }
     }
@@ -131,8 +144,16 @@ private fun NavidromeApp(
     onDisconnect: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
+    onLoadAlbums: () -> Unit,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onShowOffline: () -> Unit,
     onSearch: (String) -> Unit,
+    onDownloadSongs: (List<Song>) -> Unit,
+    onDownloadSong: (Song) -> Unit,
+    onRemoveDownloadedSong: (Song) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    offlineSongUri: (String) -> android.net.Uri?,
 ) {
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -143,7 +164,7 @@ private fun NavidromeApp(
         ),
     ) {
         Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            if (state.credentials == null) {
+            if (state.credentials == null && state.offlineSongs.isEmpty()) {
                 ConnectScreen(state.loading, state.error, onConnect)
             } else {
                 LibraryScreen(
@@ -152,8 +173,16 @@ private fun NavidromeApp(
                     onDisconnect = onDisconnect,
                     onOpenAlbum = onOpenAlbum,
                     onBack = onBack,
+                    onLoadAlbums = onLoadAlbums,
+                    onLoadPlaylists = onLoadPlaylists,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onShowOffline = onShowOffline,
                     onSearch = onSearch,
+                    onDownloadSongs = onDownloadSongs,
+                    onDownloadSong = onDownloadSong,
+                    onRemoveDownloadedSong = onRemoveDownloadedSong,
                     coverArtUri = coverArtUri,
+                    offlineSongUri = offlineSongUri,
                 )
             }
         }
@@ -227,8 +256,16 @@ private fun LibraryScreen(
     onDisconnect: () -> Unit,
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
+    onLoadAlbums: () -> Unit,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onShowOffline: () -> Unit,
     onSearch: (String) -> Unit,
+    onDownloadSongs: (List<Song>) -> Unit,
+    onDownloadSong: (Song) -> Unit,
+    onRemoveDownloadedSong: (Song) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    offlineSongUri: (String) -> android.net.Uri?,
 ) {
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
@@ -307,8 +344,16 @@ private fun LibraryScreen(
                 controller = controller,
                 onOpenAlbum = onOpenAlbum,
                 onBack = onBack,
+                onLoadAlbums = onLoadAlbums,
+                onLoadPlaylists = onLoadPlaylists,
+                onOpenPlaylist = onOpenPlaylist,
+                onShowOffline = onShowOffline,
                 onSearch = onSearch,
+                onDownloadSongs = onDownloadSongs,
+                onDownloadSong = onDownloadSong,
+                onRemoveDownloadedSong = onRemoveDownloadedSong,
                 coverArtUri = coverArtUri,
+                offlineSongUri = offlineSongUri,
             )
         }
     }
@@ -321,10 +366,19 @@ private fun LibraryContent(
     controller: MediaController?,
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
+    onLoadAlbums: () -> Unit,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onShowOffline: () -> Unit,
     onSearch: (String) -> Unit,
+    onDownloadSongs: (List<Song>) -> Unit,
+    onDownloadSong: (Song) -> Unit,
+    onRemoveDownloadedSong: (Song) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    offlineSongUri: (String) -> android.net.Uri?,
 ) {
-    val isSearching = state.query.isNotBlank()
+    val isSearching = state.query.isNotBlank() && !state.offlineMode
+    val api = state.credentials?.let(::NavidromeApi)
     Column(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
@@ -335,7 +389,7 @@ private fun LibraryContent(
             Column(modifier = Modifier.weight(1f)) {
                 Text("Opiekacz Player", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(
-                    state.credentials?.baseUrl.orEmpty(),
+                    state.credentials?.baseUrl ?: "Pobrana muzyka dostępna offline",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
@@ -343,17 +397,34 @@ private fun LibraryContent(
                 )
             }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onLoadAlbums, enabled = state.credentials != null) { Text("Albumy") }
+            TextButton(onClick = onLoadPlaylists, enabled = state.credentials != null) { Text("Playlisty") }
+            TextButton(onClick = onShowOffline) { Text("Offline / Pobrane") }
+        }
         OutlinedTextField(
             value = state.query,
             onValueChange = onSearch,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            enabled = state.credentials != null && !state.offlineMode,
             placeholder = { Text("Szukaj utworów") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(28.dp),
         )
         Spacer(Modifier.height(12.dp))
-        if (state.selectedAlbum != null && !isSearching) {
+        if (state.offlineMode) {
+            Text(
+                "Offline / Pobrane",
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        } else if (state.selectedAlbum != null && !isSearching) {
             Row(
                 modifier = Modifier.fillMaxWidth().clickable(onClick = onBack).padding(horizontal = 18.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -363,27 +434,82 @@ private fun LibraryContent(
                 Text("Wróć do albumów", fontWeight = FontWeight.Medium)
             }
             AlbumHeader(state.selectedAlbum, coverArtUri(state.selectedAlbum.coverArtId))
-            Button(
-                onClick = {
-                    state.songs.firstOrNull()?.let { first ->
-                        playSongs(
-                            controller,
-                            state.credentials?.let(::NavidromeApi),
-                            state.songs,
-                            first,
-                        )
-                    }
-                },
-                enabled = state.songs.isNotEmpty(),
+            Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                Button(
+                    onClick = {
+                        state.songs.firstOrNull()?.let { first ->
+                            playSongs(controller, api, state.songs, first, offlineSongUri)
+                        }
+                    },
+                    enabled = state.songs.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Odtwórz")
+                }
+                TextButton(
+                    onClick = { onDownloadSongs(state.songs) },
+                    enabled = state.songs.isNotEmpty() && state.credentials != null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pobierz album")
+                }
+            }
+        } else if (state.selectedPlaylist != null && !isSearching) {
+            Row(
+                modifier = Modifier.fillMaxWidth().clickable(onClick = onBack).padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wróć")
                 Spacer(Modifier.width(8.dp))
-                Text("Odtwórz album")
+                Text("Wróć do playlist", fontWeight = FontWeight.Medium)
+            }
+            Text(
+                state.selectedPlaylist.name,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        state.songs.firstOrNull()?.let { first ->
+                            playSongs(controller, api, state.songs, first, offlineSongUri)
+                        }
+                    },
+                    enabled = state.songs.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Odtwórz")
+                }
+                TextButton(
+                    onClick = { onDownloadSongs(state.songs) },
+                    enabled = state.songs.isNotEmpty() && state.credentials != null,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Icon(Icons.Default.Download, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Pobierz playlistę")
+                }
             }
         } else {
             Text(
-                if (isSearching) "Wyniki wyszukiwania" else "Ostatnio dodane",
+                when {
+                    isSearching -> "Wyniki wyszukiwania"
+                    state.showingPlaylists -> "Twoje playlisty"
+                    else -> "Ostatnio dodane"
+                },
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
@@ -395,22 +521,51 @@ private fun LibraryContent(
         if (state.loading) {
             CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally).padding(20.dp))
         }
-        val songs = if (isSearching) state.searchResults else state.songs
+        val songs = when {
+            state.offlineMode -> state.offlineSongs
+            isSearching -> state.searchResults
+            else -> state.songs
+        }
         if (songs.isNotEmpty()) {
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(songs, key = { it.id }) { song ->
-                    SongRow(song, coverArtUri(song.coverArtId)) {
-                        playSongs(
-                            controller,
-                            state.credentials?.let(::NavidromeApi),
-                            songs,
-                            song,
-                        )
-                    }
+                    val downloaded = state.offlineSongs.any { it.id == song.id }
+                    SongRow(
+                        song = song,
+                        coverArt = coverArtUri(song.coverArtId),
+                        downloaded = downloaded,
+                        downloading = song.id in state.downloadingSongIds,
+                        onClick = { playSongs(controller, api, songs, song, offlineSongUri) },
+                        onDownload = {
+                            if (downloaded) onRemoveDownloadedSong(song) else onDownloadSong(song)
+                        },
+                    )
                 }
             }
-        } else if (state.selectedAlbum == null && !isSearching) {
-            if (state.albums.isNotEmpty()) {
+        } else if (state.offlineMode) {
+            if (!state.loading) {
+                Text(
+                    "Nie ma jeszcze pobranych utworów.",
+                    modifier = Modifier.padding(20.dp).weight(1f),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            }
+        } else if (state.selectedAlbum == null && state.selectedPlaylist == null && !isSearching) {
+            if (state.showingPlaylists) {
+                if (state.playlists.isEmpty() && !state.loading) {
+                    Text(
+                        "Nie masz jeszcze żadnych playlist.",
+                        modifier = Modifier.padding(20.dp).weight(1f),
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.weight(1f)) {
+                        items(state.playlists, key = { it.id }) { playlist ->
+                            PlaylistRow(playlist) { onOpenPlaylist(playlist) }
+                        }
+                    }
+                }
+            } else if (state.albums.isNotEmpty()) {
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(2),
                     modifier = Modifier.weight(1f),
@@ -422,7 +577,7 @@ private fun LibraryContent(
                         AlbumTile(album, coverArtUri(album.coverArtId)) { onOpenAlbum(album) }
                     }
                 }
-            } else if (!state.loading) {
+            } else if (!state.loading && state.credentials != null) {
                 Text(
                     "Biblioteka nie zawiera albumów.",
                     modifier = Modifier.padding(20.dp).weight(1f),
@@ -431,7 +586,7 @@ private fun LibraryContent(
             }
         } else if (!state.loading) {
             Text(
-                if (isSearching) "Nic tu nie znaleziono." else "Ten album nie zawiera utworów.",
+                if (isSearching) "Nic tu nie znaleziono." else "Ta kolekcja nie zawiera utworów.",
                 modifier = Modifier.padding(20.dp),
                 color = MaterialTheme.colorScheme.secondary,
             )
@@ -541,22 +696,63 @@ private fun AlbumHeader(album: Album, coverArt: android.net.Uri?) {
 }
 
 @Composable
-private fun SongRow(song: Song, coverArt: android.net.Uri?, onClick: () -> Unit) {
+private fun SongRow(
+    song: Song,
+    coverArt: android.net.Uri?,
+    downloaded: Boolean,
+    downloading: Boolean,
+    onClick: () -> Unit,
+    onDownload: () -> Unit,
+) {
     Row(
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Artwork(coverArt, song.title, Modifier.size(48.dp))
+        Row(
+            modifier = Modifier.weight(1f).clickable(onClick = onClick),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Artwork(coverArt, song.title, Modifier.size(48.dp))
+            Spacer(Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                Text(
+                    listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                    color = MaterialTheme.colorScheme.secondary,
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (downloading) {
+            CircularProgressIndicator(modifier = Modifier.padding(12.dp).size(20.dp), strokeWidth = 2.dp)
+        } else {
+            IconButton(onClick = onDownload) {
+                Icon(
+                    if (downloaded) Icons.Default.Delete else Icons.Default.Download,
+                    contentDescription = if (downloaded) "Usuń pobrany utwór" else "Pobierz utwór",
+                    tint = if (downloaded) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaylistRow(playlist: Playlist, onClick: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick)
+            .padding(horizontal = 18.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(Icons.AutoMirrored.Filled.PlaylistPlay, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
-            Text(
-                listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
-                color = MaterialTheme.colorScheme.secondary,
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Text(playlist.name, fontWeight = FontWeight.Medium)
+            playlist.songCount?.let {
+                Text("$it utworów", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.secondary)
+            }
         }
     }
 }
@@ -609,26 +805,29 @@ private fun MiniPlayer(
 
 private fun playSongs(
     controller: MediaController?,
-    api: com.opiekacztoster.navidrome.data.NavidromeApi?,
+    api: NavidromeApi?,
     songs: List<Song>,
     selected: Song,
+    offlineSongUri: (String) -> android.net.Uri?,
 ) {
-    if (controller == null || api == null) return
-    val startIndex = songs.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
-    val items = songs.map { song ->
+    if (controller == null) return
+    val items = songs.mapNotNull { song ->
+        val uri = offlineSongUri(song.id) ?: api?.streamUri(song.id) ?: return@mapNotNull null
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
             .setArtist(song.artist)
             .setAlbumTitle(song.album)
-            .setArtworkUri(api.coverArtUri(song.coverArtId))
+            .setArtworkUri(api?.coverArtUri(song.coverArtId))
             .setExtras(Bundle().apply { song.bpm?.let { putInt(EXTRA_BPM, it) } })
             .build()
         MediaItem.Builder()
             .setMediaId(song.id)
-            .setUri(api.streamUri(song.id))
+            .setUri(uri)
             .setMediaMetadata(metadata)
             .build()
     }
+    if (items.isEmpty()) return
+    val startIndex = items.indexOfFirst { it.mediaId == selected.id }.coerceAtLeast(0)
     controller.setMediaItems(items, startIndex, 0L)
     controller.prepare()
     controller.play()

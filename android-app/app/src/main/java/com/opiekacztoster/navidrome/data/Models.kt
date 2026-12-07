@@ -14,6 +14,13 @@ data class Album(
     val year: Int?,
 )
 
+data class Playlist(
+    val id: String,
+    val name: String,
+    val songCount: Int?,
+    val coverArtId: String?,
+)
+
 data class Song(
     val id: String,
     val title: String,

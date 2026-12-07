@@ -29,6 +29,20 @@ class NavidromeApi(private val credentials: ServerCredentials) {
             .map { toSong(it, album) }
     }
 
+    fun playlists(): List<Playlist> {
+        val response = request("getPlaylists")
+        return response.optJSONObject("playlists")
+            .objects("playlist")
+            .map(::toPlaylist)
+    }
+
+    fun playlistSongs(playlistId: String): List<Song> {
+        val response = request("getPlaylist", mapOf("id" to playlistId))
+        val playlist = response.optJSONObject("playlist") ?: return emptyList()
+        return playlist.objects("entry")
+            .map { toSong(it, playlist) }
+    }
+
     fun searchSongs(query: String): List<Song> {
         val response = request(
             endpoint = "search3",
@@ -45,6 +59,13 @@ class NavidromeApi(private val credentials: ServerCredentials) {
     }
 
     fun streamUri(songId: String): Uri = endpointUri("stream")
+        .appendQueryParameter("id", songId)
+        .appendQueryParameter("apiKey", credentials.apiKey)
+        .appendQueryParameter("v", API_VERSION)
+        .appendQueryParameter("c", CLIENT_NAME)
+        .build()
+
+    fun downloadUri(songId: String): Uri = endpointUri("download")
         .appendQueryParameter("id", songId)
         .appendQueryParameter("apiKey", credentials.apiKey)
         .appendQueryParameter("v", API_VERSION)
@@ -113,6 +134,13 @@ class NavidromeApi(private val credentials: ServerCredentials) {
         coverArtId = json.optString("coverArt").takeIf(String::isNotBlank),
         songCount = json.optInt("songCount").takeIf { json.has("songCount") },
         year = json.optInt("year").takeIf { json.has("year") },
+    )
+
+    private fun toPlaylist(json: JSONObject) = Playlist(
+        id = json.optString("id"),
+        name = json.optString("name", "Nieznana playlista"),
+        songCount = json.optInt("songCount").takeIf { json.has("songCount") },
+        coverArtId = json.optString("coverArt").takeIf(String::isNotBlank),
     )
 
     private fun toSong(json: JSONObject, album: JSONObject? = null) = Song(
