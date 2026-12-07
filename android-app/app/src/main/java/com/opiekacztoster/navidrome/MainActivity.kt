@@ -8,6 +8,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -34,7 +36,9 @@ import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -42,7 +46,10 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -86,6 +93,7 @@ import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import com.opiekacztoster.navidrome.data.Album
 import com.opiekacztoster.navidrome.data.NavidromeApi
+import com.opiekacztoster.navidrome.data.Playlist
 import com.opiekacztoster.navidrome.data.Song
 import com.opiekacztoster.navidrome.playback.PlaybackPreferences
 import com.opiekacztoster.navidrome.playback.MusicPlaybackService
@@ -118,6 +126,15 @@ class MainActivity : ComponentActivity() {
                 onBack = model::loadAlbums,
                 onSearch = model::setQuery,
                 coverArtUri = model::coverArtUri,
+                onLoadPlaylists = model::loadPlaylists,
+                onOpenPlaylist = model::openPlaylist,
+                onBackToPlaylists = model::backToPlaylists,
+                onCreatePlaylist = model::createPlaylist,
+                onRenamePlaylist = model::renamePlaylist,
+                onDeletePlaylist = model::deletePlaylist,
+                onAddSongToPlaylist = model::addSongToPlaylist,
+                onRemoveSongFromPlaylist = model::removeSongFromPlaylist,
+                onSearchPlaylistSongs = model::searchPlaylistSongs,
             )
         }
     }
@@ -140,6 +157,15 @@ private fun NavidromeApp(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onBackToPlaylists: () -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onAddSongToPlaylist: (String, Song) -> Unit,
+    onRemoveSongFromPlaylist: (String, Int) -> Unit,
+    onSearchPlaylistSongs: (String) -> Unit,
 ) {
     MaterialTheme(
         colorScheme = darkColorScheme(
@@ -161,6 +187,15 @@ private fun NavidromeApp(
                     onBack = onBack,
                     onSearch = onSearch,
                     coverArtUri = coverArtUri,
+                    onLoadPlaylists = onLoadPlaylists,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onBackToPlaylists = onBackToPlaylists,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onRenamePlaylist = onRenamePlaylist,
+                    onDeletePlaylist = onDeletePlaylist,
+                    onAddSongToPlaylist = onAddSongToPlaylist,
+                    onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
+                    onSearchPlaylistSongs = onSearchPlaylistSongs,
                 )
             }
         }
@@ -236,10 +271,20 @@ private fun LibraryScreen(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onBackToPlaylists: () -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onAddSongToPlaylist: (String, Song) -> Unit,
+    onRemoveSongFromPlaylist: (String, Int) -> Unit,
+    onSearchPlaylistSongs: (String) -> Unit,
 ) {
     val context = LocalContext.current
     var showSettings by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
+    var showPlaylists by remember { mutableStateOf(false) }
     var adaptiveTransitions by remember {
         mutableStateOf(PlaybackPreferences.adaptiveTransitionsEnabled(context))
     }
@@ -303,19 +348,32 @@ private fun LibraryScreen(
                 }
                 NavigationBar(containerColor = Color(0xFF101010)) {
                     NavigationBarItem(
-                        selected = !showSettings,
+                        selected = !showSettings && !showPlaylists,
                         onClick = {
                             showSettings = false
                             showQueue = false
+                            showPlaylists = false
                         },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text("Biblioteka") },
+                    )
+                    NavigationBarItem(
+                        selected = showPlaylists && !showSettings,
+                        onClick = {
+                            showSettings = false
+                            showQueue = false
+                            showPlaylists = true
+                            onLoadPlaylists()
+                        },
+                        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                        label = { Text("Playlisty") },
                     )
                     NavigationBarItem(
                         selected = showSettings,
                         onClick = {
                             showSettings = true
                             showQueue = false
+                            showPlaylists = false
                         },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Ustawienia") },
@@ -347,6 +405,22 @@ private fun LibraryScreen(
                 currentItemIndex = currentItemIndex,
                 controller = controller,
                 onBack = { showQueue = false },
+            )
+        } else if (showPlaylists) {
+            PlaylistContent(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                state = state,
+                controller = controller,
+                api = state.credentials?.let(::NavidromeApi),
+                coverArtUri = coverArtUri,
+                onOpenPlaylist = onOpenPlaylist,
+                onBackToPlaylists = onBackToPlaylists,
+                onCreatePlaylist = onCreatePlaylist,
+                onRenamePlaylist = onRenamePlaylist,
+                onDeletePlaylist = onDeletePlaylist,
+                onAddSongToPlaylist = onAddSongToPlaylist,
+                onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
+                onSearchPlaylistSongs = onSearchPlaylistSongs,
             )
         } else {
             LibraryContent(
@@ -531,6 +605,386 @@ private fun LibraryContent(
                 color = MaterialTheme.colorScheme.secondary,
             )
         }
+    }
+}
+
+@Composable
+private fun PlaylistContent(
+    modifier: Modifier,
+    state: LibraryState,
+    controller: MediaController?,
+    api: NavidromeApi?,
+    coverArtUri: (String?) -> android.net.Uri?,
+    onOpenPlaylist: (Playlist) -> Unit,
+    onBackToPlaylists: () -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onRenamePlaylist: (String, String) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onAddSongToPlaylist: (String, Song) -> Unit,
+    onRemoveSongFromPlaylist: (String, Int) -> Unit,
+    onSearchPlaylistSongs: (String) -> Unit,
+) {
+    var playlistName by remember { mutableStateOf("") }
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var playlistToRename by remember { mutableStateOf<Playlist?>(null) }
+    var playlistToDelete by remember { mutableStateOf<Playlist?>(null) }
+    var showAddSongsDialog by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier) {
+        val selectedPlaylist = state.selectedPlaylist
+        if (selectedPlaylist == null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Playlisty", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text(
+                        "${state.playlists.size} playlist",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                IconButton(onClick = {
+                    playlistName = ""
+                    showCreateDialog = true
+                }) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Utwórz playlistę")
+                }
+            }
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp))
+            }
+            if (state.loading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally).padding(20.dp))
+            }
+            if (state.playlists.isEmpty() && !state.loading) {
+                Text(
+                    "Nie masz jeszcze żadnych playlist.",
+                    modifier = Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    items(state.playlists, key = { it.id }) { playlist ->
+                        var menuExpanded by remember(playlist.id) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .clickable { onOpenPlaylist(playlist) }
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Artwork(coverArtUri(playlist.coverArtId), playlist.name, Modifier.size(52.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(playlist.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                Text(
+                                    listOf(
+                                        "${playlist.songCount ?: 0} utworów",
+                                        playlist.owner,
+                                    ).filterNotNull().joinToString(" · "),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { menuExpanded = true },
+                                    enabled = !state.loading,
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Opcje playlisty: ${playlist.name}")
+                                }
+                                DropdownMenu(
+                                    expanded = menuExpanded,
+                                    onDismissRequest = { menuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Edytuj") },
+                                        leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                                        onClick = {
+                                            playlistName = playlist.name
+                                            playlistToRename = playlist
+                                            menuExpanded = false
+                                        },
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Usuń") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                        onClick = {
+                                            playlistToDelete = playlist
+                                            menuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                IconButton(onClick = onBackToPlaylists) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wróć do playlist")
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        selectedPlaylist.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "${selectedPlaylist.songCount ?: selectedPlaylist.songs.size} utworów",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        playlistName = selectedPlaylist.name
+                        playlistToRename = selectedPlaylist
+                    },
+                    enabled = !state.loading,
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Zmień nazwę playlisty")
+                }
+                IconButton(
+                    onClick = { playlistToDelete = selectedPlaylist },
+                    enabled = !state.loading,
+                ) {
+                    Icon(Icons.Default.Delete, contentDescription = "Usuń playlistę")
+                }
+            }
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp))
+            }
+            Button(
+                onClick = {
+                    if (selectedPlaylist.songs.isNotEmpty()) {
+                        playSongList(controller, api, selectedPlaylist.songs, startIndex = 0)
+                    }
+                },
+                enabled = selectedPlaylist.songs.isNotEmpty() && !state.loading,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+            ) {
+                Icon(Icons.Default.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("Odtwórz playlistę")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(
+                    onClick = {
+                        onSearchPlaylistSongs("")
+                        showAddSongsDialog = true
+                    },
+                    enabled = !state.loading,
+                ) {
+                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Dodaj utwory")
+                }
+                if (state.loading) {
+                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                }
+            }
+            if (selectedPlaylist.songs.isEmpty()) {
+                Text(
+                    "Ta playlista nie zawiera utworów.",
+                    modifier = Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            } else {
+                LazyColumn(modifier = Modifier.weight(1f)) {
+                    itemsIndexed(
+                        selectedPlaylist.songs,
+                        key = { index, song -> "${song.id}-$index" },
+                    ) { index, song ->
+                        var songMenuExpanded by remember(song.id, index) { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth()
+                                .clickable {
+                                    playSongList(controller, api, selectedPlaylist.songs, startIndex = index)
+                                }
+                                .padding(horizontal = 18.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Artwork(coverArtUri(song.coverArtId), song.title, Modifier.size(48.dp))
+                            Spacer(Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
+                                Text(
+                                    listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { songMenuExpanded = true },
+                                    enabled = !state.loading,
+                                ) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Opcje utworu: ${song.title}")
+                                }
+                                DropdownMenu(
+                                    expanded = songMenuExpanded,
+                                    onDismissRequest = { songMenuExpanded = false },
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Usuń z playlisty") },
+                                        leadingIcon = { Icon(Icons.Default.Delete, contentDescription = null) },
+                                        enabled = !state.loading,
+                                        onClick = {
+                                            onRemoveSongFromPlaylist(selectedPlaylist.id, index)
+                                            songMenuExpanded = false
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCreateDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateDialog = false },
+            title = { Text("Nowa playlista") },
+            text = {
+                OutlinedTextField(
+                    value = playlistName,
+                    onValueChange = { playlistName = it },
+                    label = { Text("Nazwa playlisty") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onCreatePlaylist(playlistName)
+                        showCreateDialog = false
+                    },
+                    enabled = playlistName.isNotBlank() && !state.loading,
+                ) { Text("Utwórz") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateDialog = false }) { Text("Anuluj") }
+            },
+        )
+    }
+
+    playlistToRename?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { playlistToRename = null },
+            title = { Text("Zmień nazwę playlisty") },
+            text = {
+                OutlinedTextField(
+                    value = playlistName,
+                    onValueChange = { playlistName = it },
+                    label = { Text("Nazwa playlisty") },
+                    singleLine = true,
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onRenamePlaylist(playlist.id, playlistName)
+                        playlistToRename = null
+                    },
+                    enabled = playlistName.isNotBlank() && playlistName.trim() != playlist.name && !state.loading,
+                ) { Text("Zapisz") }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToRename = null }) { Text("Anuluj") }
+            },
+        )
+    }
+
+    playlistToDelete?.let { playlist ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            title = { Text("Usuń playlistę?") },
+            text = { Text("Playlisty „${playlist.name}” nie będzie można odzyskać.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDeletePlaylist(playlist.id)
+                        playlistToDelete = null
+                    },
+                    enabled = !state.loading,
+                ) { Text("Usuń", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) { Text("Anuluj") }
+            },
+        )
+    }
+
+    if (showAddSongsDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddSongsDialog = false },
+            title = { Text("Dodaj utwory") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = state.playlistSearchQuery,
+                        onValueChange = onSearchPlaylistSongs,
+                        label = { Text("Szukaj utworów") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) {
+                        items(state.playlistSearchResults, key = { it.id }) { song ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Artwork(coverArtUri(song.coverArtId), song.title, Modifier.size(40.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        song.artist,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        state.selectedPlaylist?.let { onAddSongToPlaylist(it.id, song) }
+                                    },
+                                    enabled = !state.loading && state.selectedPlaylist != null,
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Dodaj utwór")
+                                }
+                            }
+                        }
+                    }
+                    state.error?.let {
+                        Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAddSongsDialog = false }) { Text("Gotowe") }
+            },
+        )
     }
 }
 
@@ -835,8 +1289,18 @@ private fun playSongs(
 ) {
     if (controller == null || api == null) return
     val startIndex = songs.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
+    playSongList(controller, api, songs, startIndex)
+}
+
+private fun playSongList(
+    controller: MediaController?,
+    api: NavidromeApi?,
+    songs: List<Song>,
+    startIndex: Int,
+) {
+    if (controller == null || api == null || songs.isEmpty()) return
     val items = createMediaItems(songs, api)
-    controller.setMediaItems(items, startIndex, 0L)
+    controller.setMediaItems(items, startIndex.coerceIn(0, songs.lastIndex), 0L)
     controller.prepare()
     controller.play()
 }

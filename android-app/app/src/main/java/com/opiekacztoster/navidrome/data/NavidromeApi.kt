@@ -44,6 +44,47 @@ class NavidromeApi(private val credentials: ServerCredentials) {
             .map(::toSong)
     }
 
+    fun getPlaylists(): List<Playlist> {
+        val response = request("getPlaylists")
+        return response.optJSONObject("playlists")
+            .objects("playlist")
+            .map(::toPlaylist)
+    }
+
+    fun getPlaylist(playlistId: String): Playlist {
+        val response = request("getPlaylist", mapOf("id" to playlistId))
+        val playlist = response.optJSONObject("playlist")
+            ?: throw IOException("Serwer nie zwrócił playlisty.")
+        return toPlaylist(playlist)
+    }
+
+    fun createPlaylist(name: String): Playlist {
+        val response = request("createPlaylist", mapOf("name" to name))
+        val playlist = response.optJSONObject("playlist")
+            ?: throw IOException("Serwer nie zwrócił utworzonej playlisty.")
+        return toPlaylist(playlist)
+    }
+
+    fun updatePlaylist(
+        playlistId: String,
+        name: String? = null,
+        songIdsToAdd: List<String> = emptyList(),
+        songIndicesToRemove: List<Int> = emptyList(),
+    ) {
+        if (name == null && songIdsToAdd.isEmpty() && songIndicesToRemove.isEmpty()) return
+        val parameters = buildList {
+            add("playlistId" to playlistId)
+            name?.let { add("name" to it) }
+            songIdsToAdd.forEach { add("songIdToAdd" to it) }
+            songIndicesToRemove.forEach { add("songIndexToRemove" to it.toString()) }
+        }
+        request("updatePlaylist", parameters)
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        request("deletePlaylist", mapOf("id" to playlistId))
+    }
+
     fun streamUri(songId: String): Uri = endpointUri("stream")
         .appendQueryParameter("id", songId)
         .appendQueryParameter("apiKey", credentials.apiKey)
@@ -65,6 +106,11 @@ class NavidromeApi(private val credentials: ServerCredentials) {
     private fun request(
         endpoint: String,
         parameters: Map<String, String> = emptyMap(),
+    ): JSONObject = request(endpoint, parameters.toList())
+
+    private fun request(
+        endpoint: String,
+        parameters: List<Pair<String, String>>,
     ): JSONObject {
         val uri = endpointUri(endpoint)
             .appendQueryParameter("apiKey", credentials.apiKey)
@@ -126,6 +172,17 @@ class NavidromeApi(private val credentials: ServerCredentials) {
             ?: album?.optString("coverArt")?.takeIf(String::isNotBlank),
         durationSeconds = json.optInt("duration").takeIf { json.has("duration") },
         bpm = json.optInt("bpm").takeIf { json.has("bpm") && it > 0 },
+    )
+
+    private fun toPlaylist(json: JSONObject) = Playlist(
+        id = json.optString("id"),
+        name = json.optString("name", "Nieznana playlista"),
+        owner = json.optString("owner").takeIf(String::isNotBlank),
+        isPublic = if (json.has("public") && !json.isNull("public")) json.optBoolean("public") else null,
+        songCount = json.optInt("songCount").takeIf { json.has("songCount") },
+        durationSeconds = json.optInt("duration").takeIf { json.has("duration") },
+        coverArtId = json.optString("coverArt").takeIf(String::isNotBlank),
+        songs = json.objects("entry").map { toSong(it) },
     )
 
     private fun JSONObject?.objects(key: String): List<JSONObject> {

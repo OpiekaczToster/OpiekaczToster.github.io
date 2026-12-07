@@ -24,3 +24,14 @@ data class Song(
     val durationSeconds: Int?,
     val bpm: Int?,
 )
+
+data class Playlist(
+    val id: String,
+    val name: String,
+    val owner: String?,
+    val isPublic: Boolean?,
+    val songCount: Int?,
+    val durationSeconds: Int?,
+    val coverArtId: String?,
+    val songs: List<Song> = emptyList(),
+)
