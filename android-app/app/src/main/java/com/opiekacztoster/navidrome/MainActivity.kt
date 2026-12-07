@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -37,7 +38,9 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.QueueMusic
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,6 +84,7 @@ import coil.compose.AsyncImage
 import com.google.common.util.concurrent.ListenableFuture
 import com.opiekacztoster.navidrome.data.Album
 import com.opiekacztoster.navidrome.data.NavidromeApi
+import com.opiekacztoster.navidrome.data.Playlist
 import com.opiekacztoster.navidrome.data.Song
 import com.opiekacztoster.navidrome.playback.PlaybackPreferences
 import com.opiekacztoster.navidrome.playback.MusicPlaybackService
@@ -115,6 +119,11 @@ class MainActivity : ComponentActivity() {
                 onBack = model::loadAlbums,
                 onSearch = model::setQuery,
                 onLoadRandomSongs = model::loadRandomSongs,
+                onLoadPlaylists = model::loadPlaylists,
+                onOpenPlaylist = model::openPlaylist,
+                onCreatePlaylist = model::createPlaylist,
+                onUpdatePlaylist = model::updatePlaylist,
+                onDeletePlaylist = model::deletePlaylist,
                 coverArtUri = model::coverArtUri,
             )
         }
@@ -138,6 +147,11 @@ private fun NavidromeApp(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     onLoadRandomSongs: ((List<Song>) -> Unit) -> Unit,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onUpdatePlaylist: (String, String, String, List<Song>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
 ) {
     MaterialTheme(
@@ -160,6 +174,11 @@ private fun NavidromeApp(
                     onBack = onBack,
                     onSearch = onSearch,
                     onLoadRandomSongs = onLoadRandomSongs,
+                    onLoadPlaylists = onLoadPlaylists,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onCreatePlaylist = onCreatePlaylist,
+                    onUpdatePlaylist = onUpdatePlaylist,
+                    onDeletePlaylist = onDeletePlaylist,
                     coverArtUri = coverArtUri,
                 )
             }
@@ -236,10 +255,15 @@ private fun LibraryScreen(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     onLoadRandomSongs: ((List<Song>) -> Unit) -> Unit,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onUpdatePlaylist: (String, String, String, List<Song>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
 ) {
     val context = LocalContext.current
-    var showSettings by remember { mutableStateOf(false) }
+    var selectedTab by remember { mutableStateOf(MainTab.LIBRARY) }
     var adaptiveTransitions by remember {
         mutableStateOf(PlaybackPreferences.adaptiveTransitionsEnabled(context))
     }
@@ -332,6 +356,17 @@ private fun LibraryScreen(
         requestShuffleMode(nextMode)
     }
 
+    fun startPlayback(songs: List<Song>, selected: Song) {
+        val api = state.credentials?.let(::NavidromeApi) ?: return
+        playSongs(controller, api, songs, selected) { queue ->
+            queuedSongs = queue
+            recommendationSongs = emptyList()
+            playedSongIds = emptySet()
+            shuffleMode = ShuffleMode.OFF
+            currentItem = queue.firstOrNull()?.toMediaItem(api)
+        }
+    }
+
     DisposableEffect(controller) {
         if (controller == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
@@ -367,14 +402,23 @@ private fun LibraryScreen(
                 }
                 NavigationBar(containerColor = Color(0xFF101010)) {
                     NavigationBarItem(
-                        selected = !showSettings,
-                        onClick = { showSettings = false },
+                        selected = selectedTab == MainTab.LIBRARY,
+                        onClick = { selectedTab = MainTab.LIBRARY },
                         icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
                         label = { Text("Biblioteka") },
                     )
                     NavigationBarItem(
-                        selected = showSettings,
-                        onClick = { showSettings = true },
+                        selected = selectedTab == MainTab.PLAYLISTS,
+                        onClick = {
+                            selectedTab = MainTab.PLAYLISTS
+                            onLoadPlaylists()
+                        },
+                        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                        label = { Text("Playlisty") },
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == MainTab.SETTINGS,
+                        onClick = { selectedTab = MainTab.SETTINGS },
                         icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                         label = { Text("Ustawienia") },
                     )
@@ -382,8 +426,8 @@ private fun LibraryScreen(
             }
         },
     ) { padding ->
-        if (showSettings) {
-            SettingsContent(
+        when (selectedTab) {
+            MainTab.SETTINGS -> SettingsContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 serverUrl = state.credentials?.baseUrl.orEmpty(),
                 error = state.error,
@@ -401,24 +445,26 @@ private fun LibraryScreen(
                 onSmartShuffleRecommendationsChange = ::setSmartShuffleRecommendations,
                 onDisconnect = onDisconnect,
             )
-        } else {
-            LibraryContent(
+            MainTab.PLAYLISTS -> PlaylistContent(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                state = state,
+                onLoadPlaylists = onLoadPlaylists,
+                onOpenPlaylist = onOpenPlaylist,
+                onCreatePlaylist = onCreatePlaylist,
+                onUpdatePlaylist = onUpdatePlaylist,
+                onDeletePlaylist = onDeletePlaylist,
+                onSearch = onSearch,
+                coverArtUri = coverArtUri,
+                onStartPlayback = ::startPlayback,
+            )
+            MainTab.LIBRARY -> LibraryContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 state = state,
                 onOpenAlbum = onOpenAlbum,
                 onBack = onBack,
                 onSearch = onSearch,
                 coverArtUri = coverArtUri,
-                onStartPlayback = { songs, selected ->
-                    val api = state.credentials?.let(::NavidromeApi) ?: return@LibraryContent
-                    playSongs(controller, api, songs, selected) { queue ->
-                        queuedSongs = queue
-                        recommendationSongs = emptyList()
-                        playedSongIds = emptySet()
-                        shuffleMode = ShuffleMode.OFF
-                        currentItem = queue.firstOrNull()?.toMediaItem(api)
-                    }
-                },
+                onStartPlayback = ::startPlayback,
             )
         }
     }
@@ -534,6 +580,325 @@ private fun LibraryContent(
                 color = MaterialTheme.colorScheme.secondary,
             )
         }
+    }
+}
+
+@Composable
+private fun PlaylistContent(
+    modifier: Modifier,
+    state: LibraryState,
+    onLoadPlaylists: () -> Unit,
+    onOpenPlaylist: (String) -> Unit,
+    onCreatePlaylist: (String) -> Unit,
+    onUpdatePlaylist: (String, String, String, List<Song>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    coverArtUri: (String?) -> android.net.Uri?,
+    onStartPlayback: (List<Song>, Song) -> Unit,
+) {
+    var showCreateDialog by remember { mutableStateOf(false) }
+    var newPlaylistName by remember { mutableStateOf("") }
+    val selectedPlaylist = state.selectedPlaylist
+
+    if (selectedPlaylist != null) {
+        PlaylistDetailContent(
+            modifier = modifier,
+            state = state,
+            playlist = selectedPlaylist,
+            onBack = onLoadPlaylists,
+            onUpdatePlaylist = onUpdatePlaylist,
+            onDeletePlaylist = onDeletePlaylist,
+            onSearch = onSearch,
+            coverArtUri = coverArtUri,
+            onStartPlayback = onStartPlayback,
+        )
+    } else {
+        Column(modifier = modifier) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "Playlisty",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold,
+                )
+                Button(
+                    onClick = {
+                        newPlaylistName = ""
+                        showCreateDialog = true
+                    },
+                ) {
+                    Text("Nowa playlista")
+                }
+            }
+            state.error?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 20.dp))
+            }
+            if (state.loading) {
+                CircularProgressIndicator(modifier = Modifier.align(Alignment.CenterHorizontally).padding(20.dp))
+            } else if (state.playlists.isEmpty()) {
+                Text(
+                    "Nie masz jeszcze żadnych playlist.",
+                    modifier = Modifier.padding(20.dp),
+                    color = MaterialTheme.colorScheme.secondary,
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier.weight(1f),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(state.playlists, key = Playlist::id) { playlist ->
+                        Surface(
+                            modifier = Modifier.fillMaxWidth().clickable { onOpenPlaylist(playlist.id) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                        ) {
+                            Column(Modifier.padding(16.dp)) {
+                                Text(playlist.name, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${playlist.songCount ?: 0} utworów",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.secondary,
+                                )
+                                playlist.comment?.let {
+                                    Text(
+                                        it,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.secondary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if (showCreateDialog) {
+            AlertDialog(
+                onDismissRequest = { showCreateDialog = false },
+                title = { Text("Nowa playlista") },
+                text = {
+                    OutlinedTextField(
+                        value = newPlaylistName,
+                        onValueChange = { newPlaylistName = it },
+                        label = { Text("Nazwa") },
+                        singleLine = true,
+                    )
+                },
+                confirmButton = {
+                    TextButton(
+                        enabled = newPlaylistName.isNotBlank() && !state.loading,
+                        onClick = {
+                            onCreatePlaylist(newPlaylistName)
+                            showCreateDialog = false
+                        },
+                    ) {
+                        Text("Utwórz")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showCreateDialog = false }) { Text("Anuluj") }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun PlaylistDetailContent(
+    modifier: Modifier,
+    state: LibraryState,
+    playlist: Playlist,
+    onBack: () -> Unit,
+    onUpdatePlaylist: (String, String, String, List<Song>) -> Unit,
+    onDeletePlaylist: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    coverArtUri: (String?) -> android.net.Uri?,
+    onStartPlayback: (List<Song>, Song) -> Unit,
+) {
+    var editing by remember(playlist.id) { mutableStateOf(false) }
+    var editedName by remember(playlist.id, playlist.name) { mutableStateOf(playlist.name) }
+    var editedComment by remember(playlist.id, playlist.comment) { mutableStateOf(playlist.comment.orEmpty()) }
+    var editedSongs by remember(playlist.id, playlist.songs) { mutableStateOf(playlist.songs) }
+    var showDeleteDialog by remember { mutableStateOf(false) }
+
+    Column(modifier = modifier.padding(horizontal = 18.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(onClick = onBack) { Text("‹ Playlisty") }
+            Text(
+                playlist.name,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        state.error?.let {
+            Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(bottom = 8.dp))
+        }
+        if (editing) {
+            OutlinedTextField(
+                value = editedName,
+                onValueChange = { editedName = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Nazwa playlisty") },
+                singleLine = true,
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = editedComment,
+                onValueChange = { editedComment = it },
+                modifier = Modifier.fillMaxWidth(),
+                label = { Text("Opis (opcjonalnie)") },
+                singleLine = true,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(
+                    onClick = {
+                        editedName = playlist.name
+                        editedComment = playlist.comment.orEmpty()
+                        editedSongs = playlist.songs
+                        editing = false
+                    },
+                ) {
+                    Text("Anuluj")
+                }
+                Button(
+                    enabled = editedName.isNotBlank() && !state.loading,
+                    onClick = {
+                        onUpdatePlaylist(playlist.id, editedName, editedComment, editedSongs)
+                        editing = false
+                    },
+                ) {
+                    Text("Zapisz")
+                }
+            }
+            OutlinedTextField(
+                value = state.query,
+                onValueChange = onSearch,
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text("Szukaj utworów do dodania") },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                singleLine = true,
+                shape = RoundedCornerShape(28.dp),
+            )
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Button(
+                    enabled = playlist.songs.isNotEmpty(),
+                    onClick = {
+                        playlist.songs.firstOrNull()?.let { onStartPlayback(playlist.songs, it) }
+                    },
+                ) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null)
+                    Text("Odtwórz")
+                }
+                TextButton(onClick = { editing = true }) { Text("Edytuj") }
+                TextButton(onClick = { showDeleteDialog = true }) { Text("Usuń") }
+            }
+            playlist.comment?.takeIf(String::isNotBlank)?.let {
+                Text(it, color = MaterialTheme.colorScheme.secondary, modifier = Modifier.padding(vertical = 8.dp))
+            }
+        }
+        Text(
+            if (editing) "Utwory (${editedSongs.size})" else "Utwory (${playlist.songs.size})",
+            modifier = Modifier.padding(vertical = 8.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 12.dp),
+        ) {
+            val displayedSongs = if (editing) editedSongs else playlist.songs
+            itemsIndexed(displayedSongs, key = { index, song -> "$index:${song.id}" }) { index, song ->
+                if (editing) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        TextButton(
+                            onClick = {
+                                editedSongs = editedSongs.toMutableList().also { it.removeAt(index) }
+                            },
+                        ) {
+                            Text("Usuń")
+                        }
+                    }
+                } else {
+                    SongRow(song, coverArtUri(song.coverArtId)) {
+                        onStartPlayback(playlist.songs, song)
+                    }
+                }
+            }
+            if (editing && state.searchResults.isNotEmpty()) {
+                item {
+                    Text(
+                        "Wyniki wyszukiwania",
+                        modifier = Modifier.padding(vertical = 10.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                }
+                items(
+                    state.searchResults.filterNot { result -> editedSongs.any { it.id == result.id } },
+                    key = Song::id,
+                ) { song ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(song.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                listOf(song.artist, song.album).filter(String::isNotBlank).joinToString(" · "),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.secondary,
+                            )
+                        }
+                        TextButton(onClick = { editedSongs = editedSongs + song }) { Text("Dodaj") }
+                    }
+                }
+            }
+        }
+    }
+    if (showDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = { showDeleteDialog = false },
+            title = { Text("Usunąć playlistę?") },
+            text = { Text("„${playlist.name}” zostanie trwale usunięta.") },
+            confirmButton = {
+                TextButton(
+                    enabled = !state.loading,
+                    onClick = {
+                        showDeleteDialog = false
+                        onDeletePlaylist(playlist.id)
+                    },
+                ) {
+                    Text("Usuń")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteDialog = false }) { Text("Anuluj") }
+            },
+        )
     }
 }
 
@@ -776,6 +1141,12 @@ private fun Song.toMediaItem(api: NavidromeApi): MediaItem {
         .setUri(api.streamUri(id))
         .setMediaMetadata(metadata)
         .build()
+}
+
+private enum class MainTab {
+    LIBRARY,
+    PLAYLISTS,
+    SETTINGS,
 }
 
 private enum class ShuffleMode {

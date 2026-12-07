@@ -7,6 +7,8 @@ import androidx.lifecycle.viewModelScope
 import com.opiekacztoster.navidrome.data.Album
 import com.opiekacztoster.navidrome.data.CredentialsStore
 import com.opiekacztoster.navidrome.data.NavidromeApi
+import com.opiekacztoster.navidrome.data.Playlist
+import com.opiekacztoster.navidrome.data.PlaylistTrackUpdatePlanner
 import com.opiekacztoster.navidrome.data.ServerCredentials
 import com.opiekacztoster.navidrome.data.Song
 import kotlinx.coroutines.Dispatchers
@@ -26,6 +28,8 @@ data class LibraryState(
     val songs: List<Song> = emptyList(),
     val searchResults: List<Song> = emptyList(),
     val selectedAlbum: Album? = null,
+    val playlists: List<Playlist> = emptyList(),
+    val selectedPlaylist: Playlist? = null,
     val query: String = "",
     val loading: Boolean = false,
     val error: String? = null,
@@ -124,6 +128,82 @@ class NavidromeViewModel(application: Application) : AndroidViewModel(applicatio
         performLibraryRequest {
             val songs = NavidromeApi(requireNotNull(_state.value.credentials)).albumSongs(album.id)
             _state.update { it.copy(selectedAlbum = album, songs = songs) }
+        }
+    }
+
+    fun loadPlaylists() {
+        _state.update { it.copy(selectedPlaylist = null) }
+        performLibraryRequest {
+            val playlists = NavidromeApi(requireNotNull(_state.value.credentials)).playlists()
+            _state.update { it.copy(playlists = playlists, selectedPlaylist = null) }
+        }
+    }
+
+    fun openPlaylist(playlistId: String) {
+        performLibraryRequest {
+            val playlist = NavidromeApi(requireNotNull(_state.value.credentials)).playlist(playlistId)
+            _state.update { it.copy(selectedPlaylist = playlist) }
+        }
+    }
+
+    fun createPlaylist(name: String) {
+        val cleanedName = name.trim()
+        if (cleanedName.isBlank()) {
+            _state.update { it.copy(error = "Podaj nazwę playlisty.") }
+            return
+        }
+        performLibraryRequest {
+            val api = NavidromeApi(requireNotNull(_state.value.credentials))
+            val playlistId = api.createPlaylist(cleanedName)
+            val playlists = api.playlists()
+            val selectedPlaylist = api.playlist(playlistId)
+            _state.update {
+                it.copy(playlists = playlists, selectedPlaylist = selectedPlaylist)
+            }
+        }
+    }
+
+    fun updatePlaylist(
+        playlistId: String,
+        name: String,
+        comment: String,
+        songs: List<Song>,
+    ) {
+        val cleanedName = name.trim()
+        if (cleanedName.isBlank()) {
+            _state.update { it.copy(error = "Podaj nazwę playlisty.") }
+            return
+        }
+        performLibraryRequest {
+            val api = NavidromeApi(requireNotNull(_state.value.credentials))
+            val currentPlaylist = api.playlist(playlistId)
+            val trackUpdate = PlaylistTrackUpdatePlanner.replacement(
+                currentPlaylist.songs.map(Song::id),
+                songs.map(Song::id),
+            )
+            api.updatePlaylist(
+                playlistId = playlistId,
+                name = cleanedName,
+                comment = comment.trim(),
+                songIdsToAdd = trackUpdate.songIdsToAdd,
+                songIndexesToRemove = trackUpdate.songIndexesToRemove,
+            )
+            val playlists = api.playlists()
+            val updatedPlaylist = api.playlist(playlistId)
+            _state.update {
+                it.copy(playlists = playlists, selectedPlaylist = updatedPlaylist)
+            }
+        }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        performLibraryRequest {
+            val api = NavidromeApi(requireNotNull(_state.value.credentials))
+            api.deletePlaylist(playlistId)
+            val playlists = api.playlists()
+            _state.update {
+                it.copy(playlists = playlists, selectedPlaylist = null)
+            }
         }
     }
 

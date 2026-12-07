@@ -7,12 +7,13 @@ This file records the current implementation so future work can continue without
 - Android app in `android-app/`, package `com.opiekacztoster.navidrome`.
 - Kotlin, Jetpack Compose, Material 3, AndroidX lifecycle, and Media3.
 - `MainActivity.kt` contains the connection screen, album grid, search, album/track views, mini-player, and playback settings.
-- `NavidromeApi.kt` uses Navidrome's Subsonic-compatible API v1.16.1: API-key authentication, newest albums, album tracks, song search, random library tracks, streams, and cover art.
+- `NavidromeApi.kt` uses Navidrome's Subsonic-compatible API v1.16.1: API-key authentication, newest albums, album tracks, song search, random library tracks, playlist listing/details and CRUD, streams, and cover art.
 - `CredentialsStore.kt` encrypts the API key with AES/GCM and Android Keystore.
 - `MusicPlaybackService.kt` hosts background playback using a MediaSession and two ExoPlayers for equal-power crossfades.
 - `AdaptiveTransitionPlanner.kt` uses track BPM to select a transition duration; missing or invalid BPM uses a 4.5-second base duration.
 - Playback settings can disable adaptive transitions or scale their duration from 0.5x to 1.5x. Values are stored in `PlaybackPreferences.kt`.
 - The mini-player cycles through normal, random, and smart-random playback. Smart Shuffle keeps the selected track first, favors artist/album variety and BPM-compatible transitions, and can optionally add up to 20 random tracks from the connected Navidrome library. The recommendation option is off by default and stored in `PlaybackPreferences.kt`.
+- The Playlists tab browses server playlists, creates empty playlists, edits names/descriptions and track lists, and deletes playlists after confirmation.
 
 ## Build and tests
 
@@ -20,7 +21,7 @@ This file records the current implementation so future work can continue without
 - Verified with Gradle 8.13 and JDK 17.0.2.
 - Build: `gradle -p android-app :app:assembleDebug`
 - Unit tests: `gradle -p android-app :app:testDebugUnitTest`
-- Last verified: `:app:testDebugUnitTest` and `:app:assembleDebug` passed; all 7 planner tests passed.
+- Last verified: `:app:testDebugUnitTest` and `:app:assembleDebug` passed; all 10 unit tests passed.
 - Debug APK output: `app/build/outputs/apk/debug/app-debug.apk` (relative to `android-app`).
 - `gradle/wrapper/gradle-wrapper.properties` exists, but the Gradle wrapper launcher and wrapper JAR are not currently present. Builds so far used a locally installed Gradle 8.13.
 
@@ -29,7 +30,7 @@ This file records the current implementation so future work can continue without
 - Search currently returns songs only; browsing starts with the newest albums. Smart Shuffle recommendations use a bounded random sample of tracks from the full Navidrome library.
 - Adaptive mixing uses BPM metadata, not waveform analysis, musical-key matching, or beat-phase alignment.
 - The UI is an initial Spotify-inspired dark layout; detailed personal styling and other playback preferences are not implemented yet.
-- No offline library cache, playlist editing, artist browsing, or release APK/signing workflow yet.
+- No offline library cache, artist browsing, or release APK/signing workflow yet.
 
 ## Suggested continuation
 

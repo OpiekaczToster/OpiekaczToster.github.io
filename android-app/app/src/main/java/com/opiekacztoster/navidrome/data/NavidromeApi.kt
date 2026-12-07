@@ -6,6 +6,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
 
 class NavidromeApi(private val credentials: ServerCredentials) {
     fun ping() {
@@ -54,6 +56,64 @@ class NavidromeApi(private val credentials: ServerCredentials) {
             .map(::toSong)
     }
 
+    fun playlists(): List<Playlist> {
+        val response = request("getPlaylists")
+        return response.optJSONObject("playlists")
+            .objects("playlist")
+            .map(::toPlaylist)
+    }
+
+    fun playlist(playlistId: String): Playlist {
+        val response = request("getPlaylist", mapOf("id" to playlistId))
+        val playlist = response.optJSONObject("playlist")
+            ?: throw IOException("Serwer nie zwrócił szczegółów playlisty.")
+        return toPlaylist(playlist, includeSongs = true)
+    }
+
+    fun createPlaylist(name: String, songIds: List<String> = emptyList()): String {
+        val response = request(
+            endpoint = "createPlaylist",
+            parameters = mapOf("name" to name),
+            repeatedParameters = songIds.takeIf { it.isNotEmpty() }
+                ?.let { mapOf("songId" to it) }
+                .orEmpty(),
+            method = "POST",
+        )
+        return response.optJSONObject("playlist")
+            ?.optString("id")
+            ?.takeIf(String::isNotBlank)
+            ?: throw IOException("Serwer nie zwrócił identyfikatora utworzonej playlisty.")
+    }
+
+    fun updatePlaylist(
+        playlistId: String,
+        name: String,
+        comment: String,
+        songIdsToAdd: List<String>,
+        songIndexesToRemove: List<Int>,
+    ) {
+        val repeatedParameters = buildMap {
+            if (songIdsToAdd.isNotEmpty()) put("songIdToAdd", songIdsToAdd)
+            if (songIndexesToRemove.isNotEmpty()) {
+                put("songIndexToRemove", songIndexesToRemove.map { it.toString() })
+            }
+        }
+        request(
+            endpoint = "updatePlaylist",
+            parameters = mapOf(
+                "playlistId" to playlistId,
+                "name" to name,
+                "comment" to comment,
+            ),
+            repeatedParameters = repeatedParameters,
+            method = "POST",
+        )
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        request("deletePlaylist", mapOf("id" to playlistId))
+    }
+
     fun streamUri(songId: String): Uri = endpointUri("stream")
         .appendQueryParameter("id", songId)
         .appendQueryParameter("apiKey", credentials.apiKey)
@@ -75,20 +135,39 @@ class NavidromeApi(private val credentials: ServerCredentials) {
     private fun request(
         endpoint: String,
         parameters: Map<String, String> = emptyMap(),
+        repeatedParameters: Map<String, List<String>> = emptyMap(),
+        method: String = "GET",
     ): JSONObject {
+        val requestParameters = buildList {
+            add("apiKey" to credentials.apiKey)
+            add("v" to API_VERSION)
+            add("c" to CLIENT_NAME)
+            add("f" to "json")
+            parameters.forEach { (key, value) -> add(key to value) }
+            repeatedParameters.forEach { (key, values) ->
+                values.forEach { value -> add(key to value) }
+            }
+        }
         val uri = endpointUri(endpoint)
-            .appendQueryParameter("apiKey", credentials.apiKey)
-            .appendQueryParameter("v", API_VERSION)
-            .appendQueryParameter("c", CLIENT_NAME)
-            .appendQueryParameter("f", "json")
-        parameters.forEach { (key, value) -> uri.appendQueryParameter(key, value) }
+        if (method == "GET") {
+            requestParameters.forEach { (key, value) -> uri.appendQueryParameter(key, value) }
+        }
 
         val connection = URL(uri.build().toString()).openConnection() as HttpURLConnection
         try {
-            connection.requestMethod = "GET"
+            connection.requestMethod = method
             connection.connectTimeout = NETWORK_TIMEOUT_MS
             connection.readTimeout = NETWORK_TIMEOUT_MS
             connection.setRequestProperty("User-Agent", "$CLIENT_NAME/0.1.0")
+            if (method == "POST") {
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
+                val body = requestParameters.joinToString("&") { (key, value) ->
+                    "${URLEncoder.encode(key, StandardCharsets.UTF_8.name())}=" +
+                        URLEncoder.encode(value, StandardCharsets.UTF_8.name())
+                }
+                connection.outputStream.use { it.write(body.toByteArray(StandardCharsets.UTF_8)) }
+            }
             val statusCode = connection.responseCode
             if (statusCode !in 200..299) {
                 throw IOException("Serwer Navidrome zwrócił HTTP $statusCode.")
@@ -123,6 +202,15 @@ class NavidromeApi(private val credentials: ServerCredentials) {
         coverArtId = json.optString("coverArt").takeIf(String::isNotBlank),
         songCount = json.optInt("songCount").takeIf { json.has("songCount") },
         year = json.optInt("year").takeIf { json.has("year") },
+    )
+
+    private fun toPlaylist(json: JSONObject, includeSongs: Boolean = false) = Playlist(
+        id = json.optString("id"),
+        name = json.optString("name", "Nieznana playlista"),
+        comment = json.optString("comment").takeIf { it.isNotBlank() && it != "null" },
+        songCount = json.optInt("songCount").takeIf { json.has("songCount") },
+        coverArtId = json.optString("coverArt").takeIf(String::isNotBlank),
+        songs = if (includeSongs) json.objects("entry").map(::toSong) else emptyList(),
     )
 
     private fun toSong(json: JSONObject, album: JSONObject? = null) = Song(
