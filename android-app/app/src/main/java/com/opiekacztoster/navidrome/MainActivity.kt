@@ -7,6 +7,8 @@ import androidx.activity.compose.setContent
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -25,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -33,8 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
 import androidx.compose.material.icons.automirrored.filled.QueueMusic
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.LibraryMusic
@@ -71,12 +73,17 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -100,6 +107,7 @@ import com.opiekacztoster.navidrome.playback.MusicPlaybackService
 import com.opiekacztoster.navidrome.ui.LibraryState
 import com.opiekacztoster.navidrome.ui.NavidromeViewModel
 import java.util.Locale
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private var controller by mutableStateOf<MediaController?>(null)
@@ -431,20 +439,11 @@ private fun LibraryScreen(
                 onBack = onBack,
                 onSearch = onSearch,
                 coverArtUri = coverArtUri,
-                onAddSongNext = { songs ->
-                    addSongsToQueue(
-                        controller,
-                        state.credentials?.let(::NavidromeApi),
-                        songs,
-                        playNext = true,
-                    )
-                },
                 onAddSongToQueue = { songs ->
                     addSongsToQueue(
                         controller,
                         state.credentials?.let(::NavidromeApi),
                         songs,
-                        playNext = false,
                     )
                 },
             )
@@ -461,7 +460,6 @@ private fun LibraryContent(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
-    onAddSongNext: (List<Song>) -> Unit,
     onAddSongToQueue: (List<Song>) -> Unit,
 ) {
     val isSearching = state.query.isNotBlank()
@@ -526,18 +524,8 @@ private fun LibraryContent(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TextButton(
-                    onClick = { onAddSongNext(state.songs) },
-                    enabled = state.songs.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Default.SkipNext, contentDescription = null)
-                    Spacer(Modifier.width(4.dp))
-                    Text("Zagraj następny")
-                }
-                TextButton(
                     onClick = { onAddSongToQueue(state.songs) },
                     enabled = state.songs.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
                 ) {
                     Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = null)
                     Spacer(Modifier.width(4.dp))
@@ -573,7 +561,6 @@ private fun LibraryContent(
                                 song,
                             )
                         },
-                        onPlayNext = { onAddSongNext(listOf(song)) },
                         onAddToQueue = { onAddSongToQueue(listOf(song)) },
                     )
                 }
@@ -1094,7 +1081,6 @@ private fun SongRow(
     song: Song,
     coverArt: android.net.Uri?,
     onClick: () -> Unit,
-    onPlayNext: () -> Unit,
     onAddToQueue: () -> Unit,
 ) {
     Row(
@@ -1113,9 +1099,6 @@ private fun SongRow(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onPlayNext) {
-            Icon(Icons.Default.SkipNext, contentDescription = "Zagraj następny: ${song.title}")
-        }
         IconButton(onClick = onAddToQueue) {
             Icon(Icons.AutoMirrored.Filled.PlaylistAdd, contentDescription = "Dodaj do kolejki: ${song.title}")
         }
@@ -1130,6 +1113,11 @@ private fun QueueContent(
     controller: MediaController?,
     onBack: () -> Unit,
 ) {
+    val listState = rememberLazyListState()
+    val coroutineScope = rememberCoroutineScope()
+    var draggedItemIndex by remember { mutableStateOf<Int?>(null) }
+    var draggedItemCenterY by remember { mutableStateOf(0f) }
+
     Column(modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
@@ -1156,11 +1144,58 @@ private fun QueueContent(
                 color = MaterialTheme.colorScheme.secondary,
             )
         } else {
-            LazyColumn(modifier = Modifier.weight(1f)) {
-                itemsIndexed(items, key = { index, item -> "${item.mediaId}-$index" }) { index, item ->
+            LazyColumn(state = listState, modifier = Modifier.weight(1f)) {
+                itemsIndexed(items) { index, item ->
+                    val currentIndex by rememberUpdatedState(index)
                     val isCurrent = index == currentItemIndex
                     Row(
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .offset {
+                                val itemInfo = listState.layoutInfo.visibleItemsInfo
+                                    .firstOrNull { it.index == index }
+                                val translationY = if (draggedItemIndex == index && itemInfo != null) {
+                                    draggedItemCenterY - (itemInfo.offset + itemInfo.size / 2f)
+                                } else {
+                                    0f
+                                }
+                                IntOffset(0, translationY.roundToInt())
+                            }
+                            .pointerInput(Unit) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = {
+                                        val itemInfo = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.index == currentIndex }
+                                        draggedItemIndex = currentIndex
+                                        draggedItemCenterY = itemInfo?.let { it.offset + it.size / 2f } ?: 0f
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        draggedItemCenterY += dragAmount.y
+                                        val visibleItems = listState.layoutInfo.visibleItemsInfo
+                                        val targetIndex = visibleItems.minByOrNull {
+                                            kotlin.math.abs(
+                                                draggedItemCenterY - (it.offset + it.size / 2f),
+                                            )
+                                        }?.index
+                                        val fromIndex = draggedItemIndex
+                                        if (fromIndex != null && targetIndex != null && targetIndex != fromIndex) {
+                                            controller?.moveMediaItem(fromIndex, targetIndex)
+                                            draggedItemIndex = targetIndex
+                                        }
+                                        val layoutInfo = listState.layoutInfo
+                                        val edge = 72.dp.toPx()
+                                        when {
+                                            draggedItemCenterY < layoutInfo.viewportStartOffset + edge ->
+                                                coroutineScope.launch { listState.scrollBy(-24f) }
+                                            draggedItemCenterY > layoutInfo.viewportEndOffset - edge ->
+                                                coroutineScope.launch { listState.scrollBy(24f) }
+                                        }
+                                    },
+                                    onDragEnd = { draggedItemIndex = null },
+                                    onDragCancel = { draggedItemIndex = null },
+                                )
+                            }
+                            .fillMaxWidth()
                             .background(if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
                             .clickable {
                                 controller?.seekTo(index, C.TIME_UNSET)
@@ -1208,18 +1243,6 @@ private fun QueueContent(
                                     fontWeight = FontWeight.Bold,
                                 )
                             }
-                        }
-                        IconButton(
-                            onClick = { controller?.moveMediaItem(index, index - 1) },
-                            enabled = index > 0,
-                        ) {
-                            Icon(Icons.Default.ArrowUpward, contentDescription = "Przesuń w górę")
-                        }
-                        IconButton(
-                            onClick = { controller?.moveMediaItem(index, index + 1) },
-                            enabled = index < items.lastIndex,
-                        ) {
-                            Icon(Icons.Default.ArrowDownward, contentDescription = "Przesuń w dół")
                         }
                         IconButton(onClick = { controller?.removeMediaItem(index) }) {
                             Icon(Icons.Default.Delete, contentDescription = "Usuń z kolejki")
@@ -1309,16 +1332,11 @@ private fun addSongsToQueue(
     controller: MediaController?,
     api: NavidromeApi?,
     songs: List<Song>,
-    playNext: Boolean,
 ) {
     if (controller == null || api == null || songs.isEmpty()) return
     val items = createMediaItems(songs, api)
     val currentIndex = controller.currentMediaItemIndex
-    if (playNext && currentIndex != C.INDEX_UNSET) {
-        controller.addMediaItems(currentIndex + 1, items)
-    } else {
-        controller.addMediaItems(items)
-    }
+    controller.addMediaItems(items)
     if (currentIndex == C.INDEX_UNSET) {
         controller.prepare()
         controller.play()
