@@ -3,6 +3,7 @@ package com.opiekacztoster.navidrome
 import android.content.ComponentName
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
@@ -69,6 +71,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -108,6 +111,7 @@ import com.opiekacztoster.navidrome.ui.LibraryState
 import com.opiekacztoster.navidrome.ui.NavidromeViewModel
 import java.util.Locale
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private var controller by mutableStateOf<MediaController?>(null)
@@ -293,6 +297,7 @@ private fun LibraryScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showQueue by remember { mutableStateOf(false) }
     var showPlaylists by remember { mutableStateOf(false) }
+    var showFullPlayer by remember { mutableStateOf(false) }
     var adaptiveTransitions by remember {
         mutableStateOf(PlaybackPreferences.adaptiveTransitionsEnabled(context))
     }
@@ -301,6 +306,7 @@ private fun LibraryScreen(
     }
     var currentItem by remember(controller) { mutableStateOf(controller?.currentMediaItem) }
     var isPlaying by remember(controller) { mutableStateOf(controller?.isPlaying == true) }
+    var shuffleEnabled by remember(controller) { mutableStateOf(controller?.shuffleModeEnabled == true) }
     var queueItems by remember(controller) {
         mutableStateOf(
             controller?.let { player ->
@@ -311,13 +317,23 @@ private fun LibraryScreen(
     var currentItemIndex by remember(controller) {
         mutableStateOf(controller?.currentMediaItemIndex ?: C.INDEX_UNSET)
     }
+    var playbackPositionMs by remember(controller) { mutableStateOf(controller?.currentPosition ?: 0L) }
+    var playbackDurationMs by remember(controller) {
+        mutableStateOf(controller?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L)
+    }
+    val miniPlayerItem = queueItems.getOrNull(currentItemIndex)
+        ?: currentItem
+        ?: queueItems.firstOrNull()
     DisposableEffect(controller) {
         if (controller == null) return@DisposableEffect onDispose { }
         fun refreshPlaybackState() {
             currentItem = controller.currentMediaItem
             isPlaying = controller.isPlaying
+            shuffleEnabled = controller.shuffleModeEnabled
             queueItems = List(controller.mediaItemCount) { controller.getMediaItemAt(it) }
             currentItemIndex = controller.currentMediaItemIndex
+            playbackPositionMs = controller.currentPosition
+            playbackDurationMs = controller.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
         }
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -326,6 +342,10 @@ private fun LibraryScreen(
 
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+            }
+
+            override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                shuffleEnabled = shuffleModeEnabled
             }
 
             override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
@@ -340,57 +360,101 @@ private fun LibraryScreen(
         refreshPlaybackState()
         onDispose { controller.removeListener(listener) }
     }
+    LaunchedEffect(controller, showFullPlayer) {
+        while (showFullPlayer) {
+            controller?.let { player ->
+                playbackPositionMs = player.currentPosition
+                playbackDurationMs = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+            }
+            delay(500)
+        }
+    }
+    BackHandler(enabled = showFullPlayer) {
+        showFullPlayer = false
+    }
 
     Scaffold(
         contentWindowInsets = WindowInsets.safeDrawing,
         bottomBar = {
-            Column {
-                currentItem?.let {
-                    MiniPlayer(
-                        item = it,
-                        isPlaying = isPlaying,
-                        controller = controller,
-                        coverArt = it.mediaMetadata.artworkUri,
-                        onShowQueue = { showQueue = true },
-                    )
-                }
-                NavigationBar(containerColor = Color(0xFF101010)) {
-                    NavigationBarItem(
-                        selected = !showSettings && !showPlaylists,
-                        onClick = {
-                            showSettings = false
-                            showQueue = false
-                            showPlaylists = false
-                        },
-                        icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
-                        label = { Text("Biblioteka") },
-                    )
-                    NavigationBarItem(
-                        selected = showPlaylists && !showSettings,
-                        onClick = {
-                            showSettings = false
-                            showQueue = false
-                            showPlaylists = true
-                            onLoadPlaylists()
-                        },
-                        icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
-                        label = { Text("Playlisty") },
-                    )
-                    NavigationBarItem(
-                        selected = showSettings,
-                        onClick = {
-                            showSettings = true
-                            showQueue = false
-                            showPlaylists = false
-                        },
-                        icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                        label = { Text("Ustawienia") },
-                    )
+            if (!showFullPlayer) {
+                Column {
+                    miniPlayerItem?.let {
+                        MiniPlayer(
+                            item = it,
+                            isPlaying = isPlaying,
+                            controller = controller,
+                            coverArt = it.mediaMetadata.artworkUri,
+                            shuffleEnabled = shuffleEnabled,
+                            onShuffleClick = {
+                                controller?.let { player ->
+                                    player.shuffleModeEnabled = !player.shuffleModeEnabled
+                                }
+                            },
+                            onShowQueue = {
+                                showQueue = true
+                                showFullPlayer = false
+                            },
+                            onOpenPlayer = { showFullPlayer = true },
+                        )
+                    }
+                    NavigationBar(containerColor = Color(0xFF101010)) {
+                        NavigationBarItem(
+                            selected = !showSettings && !showPlaylists,
+                            onClick = {
+                                showSettings = false
+                                showQueue = false
+                                showPlaylists = false
+                            },
+                            icon = { Icon(Icons.Default.LibraryMusic, contentDescription = null) },
+                            label = { Text("Biblioteka") },
+                        )
+                        NavigationBarItem(
+                            selected = showPlaylists && !showSettings,
+                            onClick = {
+                                showSettings = false
+                                showQueue = false
+                                showPlaylists = true
+                                onLoadPlaylists()
+                            },
+                            icon = { Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = null) },
+                            label = { Text("Playlisty") },
+                        )
+                        NavigationBarItem(
+                            selected = showSettings,
+                            onClick = {
+                                showSettings = true
+                                showQueue = false
+                                showPlaylists = false
+                            },
+                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                            label = { Text("Ustawienia") },
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
-        if (showSettings) {
+        if (showFullPlayer) {
+            FullPlayerContent(
+                modifier = Modifier.fillMaxSize().padding(padding),
+                item = miniPlayerItem,
+                isPlaying = isPlaying,
+                positionMs = playbackPositionMs,
+                durationMs = playbackDurationMs,
+                shuffleEnabled = shuffleEnabled,
+                controller = controller,
+                onBack = { showFullPlayer = false },
+                onShowQueue = {
+                    showFullPlayer = false
+                    showQueue = true
+                },
+                onShuffleClick = {
+                    controller?.let { player ->
+                        player.shuffleModeEnabled = !player.shuffleModeEnabled
+                    }
+                },
+            )
+        } else if (showSettings) {
             SettingsContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 serverUrl = state.credentials?.baseUrl.orEmpty(),
@@ -413,6 +477,7 @@ private fun LibraryScreen(
                 currentItemIndex = currentItemIndex,
                 controller = controller,
                 onBack = { showQueue = false },
+                onOpenPlayer = { showFullPlayer = true },
             )
         } else if (showPlaylists) {
             PlaylistContent(
@@ -429,6 +494,7 @@ private fun LibraryScreen(
                 onAddSongToPlaylist = onAddSongToPlaylist,
                 onRemoveSongFromPlaylist = onRemoveSongFromPlaylist,
                 onSearchPlaylistSongs = onSearchPlaylistSongs,
+                onShowPlayer = { showFullPlayer = true },
             )
         } else {
             LibraryContent(
@@ -439,6 +505,7 @@ private fun LibraryScreen(
                 onBack = onBack,
                 onSearch = onSearch,
                 coverArtUri = coverArtUri,
+                onShowPlayer = { showFullPlayer = true },
                 onAddSongToQueue = { songs ->
                     addSongsToQueue(
                         controller,
@@ -460,6 +527,7 @@ private fun LibraryContent(
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    onShowPlayer: () -> Unit,
     onAddSongToQueue: (List<Song>) -> Unit,
 ) {
     val isSearching = state.query.isNotBlank()
@@ -510,6 +578,7 @@ private fun LibraryContent(
                             state.songs,
                             first,
                         )
+                        onShowPlayer()
                     }
                 },
                 enabled = state.songs.isNotEmpty(),
@@ -560,6 +629,7 @@ private fun LibraryContent(
                                 songs,
                                 song,
                             )
+                            onShowPlayer()
                         },
                         onAddToQueue = { onAddSongToQueue(listOf(song)) },
                     )
@@ -610,6 +680,7 @@ private fun PlaylistContent(
     onAddSongToPlaylist: (String, Song) -> Unit,
     onRemoveSongFromPlaylist: (String, Int) -> Unit,
     onSearchPlaylistSongs: (String) -> Unit,
+    onShowPlayer: () -> Unit,
 ) {
     var playlistName by remember { mutableStateOf("") }
     var showCreateDialog by remember { mutableStateOf(false) }
@@ -756,6 +827,7 @@ private fun PlaylistContent(
                 onClick = {
                     if (selectedPlaylist.songs.isNotEmpty()) {
                         playSongList(controller, api, selectedPlaylist.songs, startIndex = 0)
+                        onShowPlayer()
                     }
                 },
                 enabled = selectedPlaylist.songs.isNotEmpty() && !state.loading,
@@ -801,6 +873,7 @@ private fun PlaylistContent(
                             modifier = Modifier.fillMaxWidth()
                                 .clickable {
                                     playSongList(controller, api, selectedPlaylist.songs, startIndex = index)
+                                    onShowPlayer()
                                 }
                                 .padding(horizontal = 18.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1112,6 +1185,7 @@ private fun QueueContent(
     currentItemIndex: Int,
     controller: MediaController?,
     onBack: () -> Unit,
+    onOpenPlayer: () -> Unit,
 ) {
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
@@ -1200,6 +1274,7 @@ private fun QueueContent(
                             .clickable {
                                 controller?.seekTo(index, C.TIME_UNSET)
                                 controller?.play()
+                                onOpenPlayer()
                             }
                             .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -1268,39 +1343,185 @@ private fun Artwork(uri: android.net.Uri?, title: String, modifier: Modifier = M
 private fun MiniPlayer(
     item: MediaItem,
     isPlaying: Boolean,
+    shuffleEnabled: Boolean,
     controller: MediaController?,
     coverArt: android.net.Uri?,
     onShowQueue: () -> Unit,
+    onOpenPlayer: () -> Unit,
+    onShuffleClick: () -> Unit,
 ) {
-    Row(
+    Column(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
-            .background(Color(0xFF282828)).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
+            .background(Color(0xFF282828)).clickable(onClick = onOpenPlayer).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Artwork(coverArt, item.mediaMetadata.title?.toString().orEmpty(), Modifier.size(42.dp))
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(item.mediaMetadata.title?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelLarge)
-            Text(item.mediaMetadata.artist?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Artwork(coverArt, item.mediaMetadata.title?.toString().orEmpty(), Modifier.size(42.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(item.mediaMetadata.title?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelLarge)
+                Text(item.mediaMetadata.artist?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            }
+            IconButton(onClick = onShowQueue) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Otwórz kolejkę odtwarzania")
+            }
         }
-        IconButton(onClick = { controller?.seekToPreviousMediaItem() }) {
-            Icon(Icons.Default.SkipPrevious, contentDescription = "Poprzedni utwór")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onShuffleClick) {
+                Icon(
+                    Icons.Default.Shuffle,
+                    contentDescription = if (shuffleEnabled) "Wyłącz odtwarzanie losowe" else "Włącz odtwarzanie losowe",
+                    tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                )
+            }
+            IconButton(onClick = { controller?.seekToPreviousMediaItem() }) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Poprzedni utwór")
+            }
+            IconButton(onClick = { if (isPlaying) controller?.pause() else controller?.play() }) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pauza" else "Odtwórz",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+            }
+            IconButton(onClick = { controller?.seekToNextMediaItem() }) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Następny utwór")
+            }
         }
-        IconButton(onClick = { if (isPlaying) controller?.pause() else controller?.play() }) {
-            Icon(
-                if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                contentDescription = if (isPlaying) "Pauza" else "Odtwórz",
-                tint = MaterialTheme.colorScheme.primary,
+    }
+}
+
+@Composable
+private fun FullPlayerContent(
+    modifier: Modifier,
+    item: MediaItem?,
+    isPlaying: Boolean,
+    positionMs: Long,
+    durationMs: Long,
+    shuffleEnabled: Boolean,
+    controller: MediaController?,
+    onBack: () -> Unit,
+    onShowQueue: () -> Unit,
+    onShuffleClick: () -> Unit,
+) {
+    val title = item?.mediaMetadata?.title?.toString().orEmpty()
+    val artist = item?.mediaMetadata?.artist?.toString().orEmpty()
+    val album = item?.mediaMetadata?.albumTitle?.toString().orEmpty()
+    var sliderPosition by remember(item?.mediaId) { mutableStateOf(positionMs.toFloat()) }
+    var isSeeking by remember(item?.mediaId) { mutableStateOf(false) }
+
+    LaunchedEffect(positionMs, isSeeking, item?.mediaId) {
+        if (!isSeeking) sliderPosition = positionMs.toFloat()
+    }
+
+    Column(
+        modifier = modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Wróć")
+            }
+            Text(
+                "TERAZ ODTWARZANE",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.secondary,
+            )
+            IconButton(onClick = onShowQueue) {
+                Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Otwórz kolejkę")
+            }
+        }
+        Box(
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            contentAlignment = Alignment.Center,
+        ) {
+            Artwork(item?.mediaMetadata?.artworkUri, title, Modifier.fillMaxSize())
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                title.ifBlank { "Ładowanie utworu..." },
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                listOf(artist, album).filter(String::isNotBlank).joinToString(" · "),
+                color = MaterialTheme.colorScheme.secondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = { controller?.seekToNextMediaItem() }) {
-            Icon(Icons.Default.SkipNext, contentDescription = "Następny utwór")
+        Slider(
+            value = sliderPosition.coerceIn(0f, durationMs.coerceAtLeast(1L).toFloat()),
+            onValueChange = {
+                isSeeking = true
+                sliderPosition = it
+            },
+            onValueChangeFinished = {
+                controller?.seekTo(sliderPosition.toLong())
+                isSeeking = false
+            },
+            valueRange = 0f..durationMs.coerceAtLeast(1L).toFloat(),
+            enabled = durationMs > 0L,
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(formatPlaybackTime(positionMs), style = MaterialTheme.typography.labelSmall)
+            Text(formatPlaybackTime(durationMs), style = MaterialTheme.typography.labelSmall)
         }
-        IconButton(onClick = onShowQueue) {
-            Icon(Icons.AutoMirrored.Filled.QueueMusic, contentDescription = "Otwórz kolejkę odtwarzania")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            IconButton(onClick = onShuffleClick) {
+                Icon(
+                    Icons.Default.Shuffle,
+                    contentDescription = if (shuffleEnabled) {
+                        "Wyłącz odtwarzanie losowe"
+                    } else {
+                        "Włącz odtwarzanie losowe"
+                    },
+                    tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondary,
+                )
+            }
+            IconButton(onClick = { controller?.seekToPreviousMediaItem() }) {
+                Icon(Icons.Default.SkipPrevious, contentDescription = "Poprzedni utwór")
+            }
+            IconButton(onClick = { if (isPlaying) controller?.pause() else controller?.play() }) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = if (isPlaying) "Pauza" else "Odtwórz",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(36.dp),
+                )
+            }
+            IconButton(onClick = { controller?.seekToNextMediaItem() }) {
+                Icon(Icons.Default.SkipNext, contentDescription = "Następny utwór")
+            }
         }
+    }
+}
+
+private fun formatPlaybackTime(positionMs: Long): String {
+    val totalSeconds = (positionMs.coerceAtLeast(0L) / 1_000L).toInt()
+    val hours = totalSeconds / 3_600
+    val minutes = (totalSeconds % 3_600) / 60
+    val seconds = totalSeconds % 60
+    return if (hours > 0) {
+        String.format(Locale.getDefault(), "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.getDefault(), "%d:%02d", minutes, seconds)
     }
 }
 

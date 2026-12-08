@@ -1,5 +1,8 @@
 package com.opiekacztoster.navidrome.playback
 
+import android.content.Context
+import android.media.AudioFocusRequest
+import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -16,8 +19,13 @@ class MusicPlaybackService : MediaSessionService() {
     private val handler = Handler(Looper.getMainLooper())
     private lateinit var players: List<ExoPlayer>
     private lateinit var mediaSession: MediaSession
+    private lateinit var audioManager: AudioManager
+    private lateinit var audioFocusRequest: AudioFocusRequest
     private var activePlayerIndex = 0
     private var transitioning = false
+    private var hasAudioFocus = false
+    private var handlingAudioFocusChange = false
+    private var resumeOnAudioFocusGain = false
     private var transitionStartMs = 0L
     private var transitionDurationMs = 0L
     private var scheduledForIndex = C.INDEX_UNSET
@@ -58,9 +66,19 @@ class MusicPlaybackService : MediaSessionService() {
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
             .build()
+        val focusAudioAttributes = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audioFocusRequest = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(focusAudioAttributes)
+            .setWillPauseWhenDucked(true)
+            .setOnAudioFocusChangeListener(::onAudioFocusChange, handler)
+            .build()
         players = List(2) {
             ExoPlayer.Builder(this).build().apply {
-                setAudioAttributes(audioAttributes, true)
+                setAudioAttributes(audioAttributes, false)
                 setHandleAudioBecomingNoisy(true)
                 addListener(createPlayerListener(this))
             }
@@ -88,6 +106,7 @@ class MusicPlaybackService : MediaSessionService() {
     override fun onDestroy() {
         handler.removeCallbacks(queueMonitor)
         handler.removeCallbacks(transitionTick)
+        audioManager.abandonAudioFocusRequest(audioFocusRequest)
         players.forEach(ExoPlayer::release)
         mediaSession.release()
         super.onDestroy()
@@ -141,10 +160,15 @@ class MusicPlaybackService : MediaSessionService() {
                 if (
                     !transitioning ||
                     activePlayer !== outgoing ||
-                    !outgoing.isPlaying ||
+                    (!outgoing.isPlaying && outgoing.playbackState != Player.STATE_ENDED) ||
                     outgoing.currentMediaItemIndex != outgoingIndex
                 ) {
                     cancelTransition()
+                    return
+                }
+                if (outgoing.playbackState == Player.STATE_ENDED) {
+                    incoming.play()
+                    finishTransition()
                     return
                 }
                 val remainingMs = outgoing.duration - outgoing.currentPosition
@@ -169,12 +193,12 @@ class MusicPlaybackService : MediaSessionService() {
     private fun finishTransition() {
         val outgoing = activePlayer
         val incoming = incomingPlayer
+        transitioning = false
         outgoing.pause()
         outgoing.volume = 1f
         incoming.volume = 1f
         activePlayerIndex = 1 - activePlayerIndex
         mediaSession.setPlayer(activePlayer)
-        transitioning = false
         scheduledForIndex = C.INDEX_UNSET
     }
 
@@ -189,14 +213,74 @@ class MusicPlaybackService : MediaSessionService() {
         incomingPlayer.clearMediaItems()
     }
 
+    private fun updateAudioFocus() {
+        if (handlingAudioFocusChange) return
+        val playbackRequested = transitioning || players.any {
+            it.playWhenReady && it.playbackState != Player.STATE_ENDED
+        }
+        if (playbackRequested) {
+            if (hasAudioFocus) return
+            hasAudioFocus = audioManager.requestAudioFocus(audioFocusRequest) ==
+                AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            if (!hasAudioFocus) {
+                handlingAudioFocusChange = true
+                players.forEach(ExoPlayer::pause)
+                handlingAudioFocusChange = false
+            }
+        } else if (hasAudioFocus) {
+            audioManager.abandonAudioFocusRequest(audioFocusRequest)
+            hasAudioFocus = false
+        }
+    }
+
+    private fun onAudioFocusChange(focusChange: Int) {
+        when (focusChange) {
+            AudioManager.AUDIOFOCUS_GAIN -> {
+                hasAudioFocus = true
+                if (resumeOnAudioFocusGain) {
+                    resumeOnAudioFocusGain = false
+                    activePlayer.play()
+                }
+            }
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT,
+            AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK,
+            AudioManager.AUDIOFOCUS_LOSS,
+            -> {
+                resumeOnAudioFocusGain = focusChange != AudioManager.AUDIOFOCUS_LOSS &&
+                    players.any { it.playWhenReady && it.playbackState != Player.STATE_ENDED }
+                hasAudioFocus = false
+                handlingAudioFocusChange = true
+                if (transitioning) cancelTransition()
+                players.forEach(ExoPlayer::pause)
+                handlingAudioFocusChange = false
+                if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
+                    resumeOnAudioFocusGain = false
+                    audioManager.abandonAudioFocusRequest(audioFocusRequest)
+                }
+            }
+        }
+    }
+
     private fun createPlayerListener(player: ExoPlayer) = object : Player.Listener {
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            updateAudioFocus()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            updateAudioFocus()
+        }
+
         override fun onEvents(playerWithEvents: Player, events: Player.Events) {
             if (
                 player === activePlayer &&
                 transitioning &&
                 (events.contains(Player.EVENT_TIMELINE_CHANGED) || !playerWithEvents.isPlaying)
             ) {
-                cancelTransition()
+                if (playerWithEvents.playbackState == Player.STATE_ENDED) {
+                    if (incomingPlayer.isPlaying) finishTransition()
+                } else {
+                    cancelTransition()
+                }
             }
         }
 

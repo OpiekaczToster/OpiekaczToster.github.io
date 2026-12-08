@@ -6,12 +6,12 @@ This file records the current implementation so future work can continue without
 
 - Android app in `android-app/`, package `com.opiekacztoster.navidrome`.
 - Kotlin, Jetpack Compose, Material 3, AndroidX lifecycle, and Media3.
-- `MainActivity.kt` contains the connection screen, album grid, search, album/track views, saved playlist browsing, editing and playback, mini-player, and playback settings.
+- `MainActivity.kt` contains the connection screen, album grid, search, album/track views, saved playlist browsing, editing and playback, shuffle controls, mini/full-screen players, and playback settings.
 - The mini-player opens the current Media3 playlist as the playback queue. Queue entries can be selected, removed, or reordered by long-pressing and dragging; songs and whole albums can be appended from the library.
 - In saved playlists, tapping a song plays from that track; song actions such as removal are in its overflow menu.
 - `NavidromeApi.kt` uses Navidrome's Subsonic-compatible API v1.16.1: API-key authentication, newest albums, album tracks, song search, saved playlist CRUD and track edits, streams, and cover art.
 - `CredentialsStore.kt` encrypts the API key with AES/GCM and Android Keystore.
-- `MusicPlaybackService.kt` hosts background playback using a MediaSession and two ExoPlayers for equal-power crossfades.
+- `MusicPlaybackService.kt` hosts background playback using a MediaSession and two ExoPlayers for equal-power crossfades. The service manages one shared audio-focus request for both players to prevent one player from interrupting the other.
 - `AdaptiveTransitionPlanner.kt` uses track BPM to select a transition duration; missing or invalid BPM uses a 4.5-second base duration.
 - Playback settings can disable adaptive transitions or scale their duration from 0.5x to 1.5x. Values are stored in `PlaybackPreferences.kt`.
 
