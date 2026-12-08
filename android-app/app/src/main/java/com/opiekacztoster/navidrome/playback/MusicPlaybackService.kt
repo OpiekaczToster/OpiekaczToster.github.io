@@ -141,10 +141,15 @@ class MusicPlaybackService : MediaSessionService() {
                 if (
                     !transitioning ||
                     activePlayer !== outgoing ||
-                    !outgoing.isPlaying ||
+                    (!outgoing.isPlaying && outgoing.playbackState != Player.STATE_ENDED) ||
                     outgoing.currentMediaItemIndex != outgoingIndex
                 ) {
                     cancelTransition()
+                    return
+                }
+                if (outgoing.playbackState == Player.STATE_ENDED) {
+                    incoming.play()
+                    finishTransition()
                     return
                 }
                 val remainingMs = outgoing.duration - outgoing.currentPosition
@@ -191,7 +196,11 @@ class MusicPlaybackService : MediaSessionService() {
     private fun createPlayerListener(player: ExoPlayer) = object : Player.Listener {
         override fun onEvents(playerWithEvents: Player, events: Player.Events) {
             if (player === activePlayer && transitioning && !playerWithEvents.isPlaying) {
-                cancelTransition()
+                if (playerWithEvents.playbackState == Player.STATE_ENDED) {
+                    if (incomingPlayer.isPlaying) finishTransition()
+                } else {
+                    cancelTransition()
+                }
             }
         }
 
