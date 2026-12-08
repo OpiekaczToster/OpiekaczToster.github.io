@@ -27,10 +27,12 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Settings
@@ -82,6 +84,8 @@ import com.opiekacztoster.navidrome.data.NavidromeApi
 import com.opiekacztoster.navidrome.data.Song
 import com.opiekacztoster.navidrome.playback.PlaybackPreferences
 import com.opiekacztoster.navidrome.playback.MusicPlaybackService
+import com.opiekacztoster.navidrome.playback.ShuffleQueuePlanner
+import com.opiekacztoster.navidrome.playback.SmartShufflePlanner
 import com.opiekacztoster.navidrome.ui.LibraryState
 import com.opiekacztoster.navidrome.ui.NavidromeViewModel
 import java.util.Locale
@@ -110,6 +114,7 @@ class MainActivity : ComponentActivity() {
                 onOpenAlbum = model::openAlbum,
                 onBack = model::loadAlbums,
                 onSearch = model::setQuery,
+                onLoadRandomSongs = model::loadRandomSongs,
                 coverArtUri = model::coverArtUri,
             )
         }
@@ -132,6 +137,7 @@ private fun NavidromeApp(
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
+    onLoadRandomSongs: ((List<Song>) -> Unit) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
 ) {
     MaterialTheme(
@@ -153,6 +159,7 @@ private fun NavidromeApp(
                     onOpenAlbum = onOpenAlbum,
                     onBack = onBack,
                     onSearch = onSearch,
+                    onLoadRandomSongs = onLoadRandomSongs,
                     coverArtUri = coverArtUri,
                 )
             }
@@ -228,6 +235,7 @@ private fun LibraryScreen(
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
+    onLoadRandomSongs: ((List<Song>) -> Unit) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
 ) {
     val context = LocalContext.current
@@ -238,12 +246,100 @@ private fun LibraryScreen(
     var transitionScale by remember {
         mutableStateOf(PlaybackPreferences.transitionScale(context))
     }
+    var smartShuffleRecommendations by remember {
+        mutableStateOf(PlaybackPreferences.smartShuffleRecommendationsEnabled(context))
+    }
+    var shuffleMode by remember(controller) { mutableStateOf(ShuffleMode.OFF) }
+    var queuedSongs by remember(controller) { mutableStateOf(emptyList<Song>()) }
+    var recommendationSongs by remember(controller) { mutableStateOf(emptyList<Song>()) }
+    var playedSongIds by remember(controller) { mutableStateOf(emptySet<String>()) }
     var currentItem by remember(controller) { mutableStateOf(controller?.currentMediaItem) }
     var isPlaying by remember(controller) { mutableStateOf(controller?.isPlaying == true) }
+
+    fun applyShuffleMode(mode: ShuffleMode, recommendations: List<Song> = recommendationSongs) {
+        val player = controller ?: return
+        val currentId = player.currentMediaItem?.mediaId ?: return
+        val currentSong = (queuedSongs + recommendationSongs).firstOrNull { it.id == currentId } ?: return
+        val remainingBaseSongs = queuedSongs.filter {
+            it.id != currentId && it.id !in playedSongIds
+        }
+        val baseQueue = (listOf(currentSong) + remainingBaseSongs).distinctBy(Song::id)
+        val extraSongs = if (mode == ShuffleMode.SMART && smartShuffleRecommendations) {
+            recommendations.filter { it.id != currentId && it.id !in playedSongIds }
+        } else {
+            emptyList()
+        }
+        val orderedSongs = when (mode) {
+            ShuffleMode.OFF -> baseQueue
+            ShuffleMode.SHUFFLE -> ShuffleQueuePlanner.order(baseQueue, currentId)
+            ShuffleMode.SMART -> SmartShufflePlanner.order(baseQueue + extraSongs, currentId)
+        }
+        val api = state.credentials?.let(::NavidromeApi) ?: return
+        val items = orderedSongs.map { song -> song.toMediaItem(api) }
+        val shouldResume = player.playWhenReady
+        val position = player.currentPosition
+        player.setMediaItems(items, 0, position)
+        player.shuffleModeEnabled = false
+        player.prepare()
+        if (shouldResume) player.play() else player.pause()
+        queuedSongs = baseQueue
+        recommendationSongs = recommendations
+        shuffleMode = mode
+    }
+
+    fun requestShuffleMode(mode: ShuffleMode) {
+        if (
+            mode == ShuffleMode.SMART &&
+            smartShuffleRecommendations &&
+            recommendationSongs.isEmpty()
+        ) {
+            val currentId = controller?.currentMediaItem?.mediaId ?: return
+            onLoadRandomSongs { songs ->
+                if (controller?.currentMediaItem?.mediaId == currentId) {
+                    applyShuffleMode(mode, songs)
+                }
+            }
+        } else {
+            applyShuffleMode(mode)
+        }
+    }
+
+    fun setSmartShuffleRecommendations(enabled: Boolean) {
+        smartShuffleRecommendations = enabled
+        PlaybackPreferences.setSmartShuffleRecommendationsEnabled(context, enabled)
+        if (shuffleMode != ShuffleMode.SMART) return
+        if (enabled && recommendationSongs.isEmpty()) {
+            val currentId = controller?.currentMediaItem?.mediaId ?: return
+            onLoadRandomSongs { songs ->
+                if (controller?.currentMediaItem?.mediaId == currentId) {
+                    applyShuffleMode(ShuffleMode.SMART, songs)
+                }
+            }
+        } else {
+            applyShuffleMode(
+                ShuffleMode.SMART,
+                if (enabled) recommendationSongs else emptyList(),
+            )
+        }
+    }
+
+    fun cycleShuffleMode() {
+        val nextMode = when (shuffleMode) {
+            ShuffleMode.OFF -> ShuffleMode.SHUFFLE
+            ShuffleMode.SHUFFLE -> ShuffleMode.SMART
+            ShuffleMode.SMART -> ShuffleMode.OFF
+        }
+        requestShuffleMode(nextMode)
+    }
+
     DisposableEffect(controller) {
         if (controller == null) return@DisposableEffect onDispose { }
         val listener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val previousId = currentItem?.mediaId
+                if (previousId != null && previousId != mediaItem?.mediaId) {
+                    playedSongIds = playedSongIds + previousId
+                }
                 currentItem = mediaItem
             }
 
@@ -265,6 +361,8 @@ private fun LibraryScreen(
                         isPlaying = isPlaying,
                         controller = controller,
                         coverArt = it.mediaMetadata.artworkUri,
+                        shuffleMode = shuffleMode,
+                        onShuffleClick = ::cycleShuffleMode,
                     )
                 }
                 NavigationBar(containerColor = Color(0xFF101010)) {
@@ -288,8 +386,10 @@ private fun LibraryScreen(
             SettingsContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 serverUrl = state.credentials?.baseUrl.orEmpty(),
+                error = state.error,
                 adaptiveTransitions = adaptiveTransitions,
                 transitionScale = transitionScale,
+                smartShuffleRecommendations = smartShuffleRecommendations,
                 onAdaptiveTransitionsChange = {
                     adaptiveTransitions = it
                     PlaybackPreferences.setAdaptiveTransitionsEnabled(context, it)
@@ -298,17 +398,27 @@ private fun LibraryScreen(
                     transitionScale = it
                     PlaybackPreferences.setTransitionScale(context, it)
                 },
+                onSmartShuffleRecommendationsChange = ::setSmartShuffleRecommendations,
                 onDisconnect = onDisconnect,
             )
         } else {
             LibraryContent(
                 modifier = Modifier.fillMaxSize().padding(padding),
                 state = state,
-                controller = controller,
                 onOpenAlbum = onOpenAlbum,
                 onBack = onBack,
                 onSearch = onSearch,
                 coverArtUri = coverArtUri,
+                onStartPlayback = { songs, selected ->
+                    val api = state.credentials?.let(::NavidromeApi) ?: return@LibraryContent
+                    playSongs(controller, api, songs, selected) { queue ->
+                        queuedSongs = queue
+                        recommendationSongs = emptyList()
+                        playedSongIds = emptySet()
+                        shuffleMode = ShuffleMode.OFF
+                        currentItem = queue.firstOrNull()?.toMediaItem(api)
+                    }
+                },
             )
         }
     }
@@ -318,11 +428,11 @@ private fun LibraryScreen(
 private fun LibraryContent(
     modifier: Modifier,
     state: LibraryState,
-    controller: MediaController?,
     onOpenAlbum: (Album) -> Unit,
     onBack: () -> Unit,
     onSearch: (String) -> Unit,
     coverArtUri: (String?) -> android.net.Uri?,
+    onStartPlayback: (List<Song>, Song) -> Unit,
 ) {
     val isSearching = state.query.isNotBlank()
     Column(modifier = modifier) {
@@ -365,14 +475,7 @@ private fun LibraryContent(
             AlbumHeader(state.selectedAlbum, coverArtUri(state.selectedAlbum.coverArtId))
             Button(
                 onClick = {
-                    state.songs.firstOrNull()?.let { first ->
-                        playSongs(
-                            controller,
-                            state.credentials?.let(::NavidromeApi),
-                            state.songs,
-                            first,
-                        )
-                    }
+                    state.songs.firstOrNull()?.let { first -> onStartPlayback(state.songs, first) }
                 },
                 enabled = state.songs.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 18.dp),
@@ -400,12 +503,7 @@ private fun LibraryContent(
             LazyColumn(modifier = Modifier.weight(1f)) {
                 items(songs, key = { it.id }) { song ->
                     SongRow(song, coverArtUri(song.coverArtId)) {
-                        playSongs(
-                            controller,
-                            state.credentials?.let(::NavidromeApi),
-                            songs,
-                            song,
-                        )
+                        onStartPlayback(songs, song)
                     }
                 }
             }
@@ -443,10 +541,13 @@ private fun LibraryContent(
 private fun SettingsContent(
     modifier: Modifier,
     serverUrl: String,
+    error: String?,
     adaptiveTransitions: Boolean,
     transitionScale: Float,
+    smartShuffleRecommendations: Boolean,
     onAdaptiveTransitionsChange: (Boolean) -> Unit,
     onTransitionScaleChange: (Float) -> Unit,
+    onSmartShuffleRecommendationsChange: (Boolean) -> Unit,
     onDisconnect: () -> Unit,
 ) {
     var sliderScale by remember(transitionScale) { mutableStateOf(transitionScale) }
@@ -456,6 +557,7 @@ private fun SettingsContent(
     ) {
         Text("Ustawienia", style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
         Text("Dostosuj sposób, w jaki Opiekacz Player miesza Twoją muzykę.", color = MaterialTheme.colorScheme.secondary)
+        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
             Column(modifier = Modifier.fillMaxWidth().padding(18.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -487,6 +589,21 @@ private fun SettingsContent(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.secondary,
                 )
+                Spacer(Modifier.height(14.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Dodawaj propozycje", fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Smart Shuffle dołączy do 20 losowych utworów z biblioteki Navidrome",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.secondary,
+                        )
+                    }
+                    Switch(
+                        checked = smartShuffleRecommendations,
+                        onCheckedChange = onSmartShuffleRecommendationsChange,
+                    )
+                }
             }
         }
         Surface(shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.surface) {
@@ -577,6 +694,8 @@ private fun MiniPlayer(
     isPlaying: Boolean,
     controller: MediaController?,
     coverArt: android.net.Uri?,
+    shuffleMode: ShuffleMode,
+    onShuffleClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp).clip(RoundedCornerShape(8.dp))
@@ -590,6 +709,25 @@ private fun MiniPlayer(
                 style = MaterialTheme.typography.labelLarge)
             Text(item.mediaMetadata.artist?.toString().orEmpty(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+        }
+        IconButton(onClick = onShuffleClick) {
+            Icon(
+                imageVector = if (shuffleMode == ShuffleMode.SMART) {
+                    Icons.Default.AutoAwesome
+                } else {
+                    Icons.Default.Shuffle
+                },
+                contentDescription = when (shuffleMode) {
+                    ShuffleMode.OFF -> "Włącz odtwarzanie losowe"
+                    ShuffleMode.SHUFFLE -> "Włącz inteligentne odtwarzanie losowe"
+                    ShuffleMode.SMART -> "Wyłącz odtwarzanie losowe"
+                },
+                tint = if (shuffleMode == ShuffleMode.OFF) {
+                    MaterialTheme.colorScheme.secondary
+                } else {
+                    MaterialTheme.colorScheme.primary
+                },
+            )
         }
         IconButton(onClick = { controller?.seekToPreviousMediaItem() }) {
             Icon(Icons.Default.SkipPrevious, contentDescription = "Poprzedni utwór")
@@ -609,29 +747,41 @@ private fun MiniPlayer(
 
 private fun playSongs(
     controller: MediaController?,
-    api: com.opiekacztoster.navidrome.data.NavidromeApi?,
+    api: NavidromeApi,
     songs: List<Song>,
     selected: Song,
+    onQueueStarted: (List<Song>) -> Unit,
 ) {
-    if (controller == null || api == null) return
+    if (controller == null) return
     val startIndex = songs.indexOfFirst { it.id == selected.id }.coerceAtLeast(0)
-    val items = songs.map { song ->
-        val metadata = MediaMetadata.Builder()
-            .setTitle(song.title)
-            .setArtist(song.artist)
-            .setAlbumTitle(song.album)
-            .setArtworkUri(api.coverArtUri(song.coverArtId))
-            .setExtras(Bundle().apply { song.bpm?.let { putInt(EXTRA_BPM, it) } })
-            .build()
-        MediaItem.Builder()
-            .setMediaId(song.id)
-            .setUri(api.streamUri(song.id))
-            .setMediaMetadata(metadata)
-            .build()
-    }
-    controller.setMediaItems(items, startIndex, 0L)
+    val queue = songs.drop(startIndex).distinctBy(Song::id)
+    onQueueStarted(queue)
+    val items = queue.map { it.toMediaItem(api) }
+    controller.shuffleModeEnabled = false
+    controller.setMediaItems(items, 0, 0L)
     controller.prepare()
     controller.play()
+}
+
+private fun Song.toMediaItem(api: NavidromeApi): MediaItem {
+    val metadata = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album)
+        .setArtworkUri(api.coverArtUri(coverArtId))
+        .setExtras(Bundle().apply { bpm?.let { putInt(EXTRA_BPM, it) } })
+        .build()
+    return MediaItem.Builder()
+        .setMediaId(id)
+        .setUri(api.streamUri(id))
+        .setMediaMetadata(metadata)
+        .build()
+}
+
+private enum class ShuffleMode {
+    OFF,
+    SHUFFLE,
+    SMART,
 }
 
 private const val EXTRA_BPM = "com.opiekacztoster.navidrome.BPM"

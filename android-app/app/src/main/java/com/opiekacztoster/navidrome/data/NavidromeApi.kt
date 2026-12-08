@@ -44,6 +44,16 @@ class NavidromeApi(private val credentials: ServerCredentials) {
             .map(::toSong)
     }
 
+    fun randomSongs(): List<Song> {
+        val response = request(
+            endpoint = "getRandomSongs",
+            parameters = mapOf("size" to SMART_SHUFFLE_RECOMMENDATION_LIMIT.toString()),
+        )
+        return response.optJSONObject("randomSongs")
+            .objects("song")
+            .map(::toSong)
+    }
+
     fun streamUri(songId: String): Uri = endpointUri("stream")
         .appendQueryParameter("id", songId)
         .appendQueryParameter("apiKey", credentials.apiKey)
@@ -144,5 +154,6 @@ class NavidromeApi(private val credentials: ServerCredentials) {
         const val API_VERSION = "1.16.1"
         const val CLIENT_NAME = "OpiekaczPlayer"
         const val NETWORK_TIMEOUT_MS = 15_000
+        const val SMART_SHUFFLE_RECOMMENDATION_LIMIT = 20
     }
 }

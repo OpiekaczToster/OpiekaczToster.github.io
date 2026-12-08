@@ -12,7 +12,9 @@ W ekranie połączenia wpisz bazowy adres serwera (bez `/rest`) i klucz API utwo
 
 - Ostatnio dodane albumy w układzie kafelkowym, lista utworów z albumu i wyszukiwanie utworów.
 - Odtwarzanie kolejki przez Media3 z kontrolkami systemowymi i odtwarzaniem w tle.
+- Tryby odtwarzania losowego i Smart Shuffle, które układa utwory według różnorodności wykonawców i albumów oraz podobieństwa BPM.
 - Ustawienia odtwarzania: można wyłączyć inteligentne przejścia lub zmienić ich długość mnożnikiem 0,5×–1,5×.
+- Smart Shuffle może opcjonalnie dołączać losowe propozycje z biblioteki Navidrome.
 - Adaptacyjne, równomocowe crossfade: aplikacja przygotowuje następny utwór, a długość nakładania dobiera na podstawie BPM utworów. Gdy BPM brakuje, bazowe przejście wynosi 4,5 s.
 
 Przejście jest adaptacyjne względem BPM zwracanych przez Navidrome; nie analizuje jeszcze sygnału audio ani tonacji. Interfejs i ustawienia są pierwszym szkicem do dalszego dopracowania według Twoich preferencji.

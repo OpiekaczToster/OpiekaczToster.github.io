@@ -160,6 +160,27 @@ class NavidromeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun loadRandomSongs(onResult: (List<Song>) -> Unit) {
+        val credentials = _state.value.credentials ?: run {
+            onResult(emptyList())
+            return
+        }
+        _state.update { it.copy(error = null) }
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { NavidromeApi(credentials).randomSongs() }
+            }.onSuccess { songs ->
+                _state.update { it.copy(error = null) }
+                onResult(songs)
+            }.onFailure { error ->
+                _state.update { current ->
+                    current.copy(error = error.message ?: "Nie udało się pobrać propozycji Smart Shuffle.")
+                }
+                onResult(emptyList())
+            }
+        }
+    }
+
     fun coverArtUri(coverArtId: String?): Uri? {
         val credentials = _state.value.credentials ?: return null
         return NavidromeApi(credentials).coverArtUri(coverArtId)
